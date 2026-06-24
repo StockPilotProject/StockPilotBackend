@@ -1,0 +1,273 @@
+# StockChat — Product Design Document
+
+## Vision
+
+StockChat is an autonomous AI agent platform that monitors your favorite financial analysts across YouTube, Twitter/X, and Instagram, matches their insights against your personal stock portfolio, and delivers daily evaluations with reasoning — so you never miss a signal even when you don't have time to check every platform.
+
+> **We evaluate, we don't recommend. You decide.**
+
+---
+
+## Problem Statement
+
+Retail investors already have a trusted circle of analysts they follow across social media. Their current workflow:
+
+1. Manually check each platform daily
+2. Mentally map what the analyst said → to stocks they hold
+3. Decide what to do
+
+This is time-consuming, incomplete (easy to miss posts), and mentally taxing. StockChat automates steps 1 and 2, presenting step 3 as a structured, reasoned evaluation — keeping the human in the loop for the final decision.
+
+---
+
+## Competitive Landscape
+
+| Feature | ChatGPT | Magnifi | Tiingo/Benzinga | **StockChat** |
+|---|---|---|---|---|
+| Portfolio-aware analysis | Manual | ✅ | ❌ | ✅ |
+| Follows YOUR specific analysts | ❌ | ❌ | ❌ | ✅ |
+| Multi-platform (YT + Twitter + IG) | ❌ | ❌ | ❌ | ✅ |
+| Autonomous background monitoring | ❌ | ❌ | Partial | ✅ |
+| Chat-driven context + evaluation | ✅ | Partial | ❌ | ✅ |
+| Hold/Sell/Buy reasoning per stock | Manual | ✅ | ❌ | ✅ |
+| User controls analyst sources | ❌ | ❌ | ❌ | ✅ |
+
+**Differentiator:** The combination of personalized analyst tracking + portfolio matching + autonomous background agents + multi-platform is the moat. No existing solution does all four together.
+
+---
+
+## Core Concepts
+
+### StockChatAgent
+The primary AI agent. Given a context (news, earnings, macro event, or analyst content), it:
+- Identifies the relevant pattern or market signal
+- Maps the signal to stocks in the user's portfolio
+- Evaluates each affected stock: performance context, outlook based on the signal
+- Returns a structured evaluation: **Hold / Sell / Buy More** with reasoning
+
+### Analyst Sources (User-Configured)
+Users add their trusted analysts by platform handle/URL:
+- YouTube channel URL
+- Twitter/X username
+- Instagram username (future)
+
+Background tools monitor these sources and feed content into the agent pipeline.
+
+### Portfolio
+User's holdings: ticker symbols + quantities. Used to filter and prioritize which stocks get evaluated from each analyst's content.
+
+---
+
+## Technology Decisions
+
+### Agent Framework: LangGraph
+LangGraph is the orchestration layer. It provides:
+- Graph-based agent topology — nodes are independently addable as the platform grows
+- Conditional routing — orchestrator decides which agents to invoke based on user configuration
+- Built-in human-in-the-loop support
+- Async execution for background agents
+
+### LLM Provider: Abstracted via LangChain `BaseChatModel`
+The LLM provider is **never imported directly inside agent nodes**. All agents receive an `llm` object injected from a single `config.py`. Switching providers (Anthropic → OpenAI → Bedrock → Gemini) requires changing one line with zero restructuring.
+
+```python
+# config.py — the only place the provider is named
+from langchain_anthropic import ChatAnthropic
+LLM = ChatAnthropic(model="claude-sonnet-4-6")
+
+# Any agent node — provider-agnostic
+def evaluation_agent(state, llm):
+    return llm.invoke(...)
+```
+
+**Default:** Claude via Anthropic API (best reasoning quality for evaluation tasks)
+**Swap targets:** OpenAI GPT-4o, AWS Bedrock Claude, Google Gemini — all drop-in via LangChain
+
+---
+
+## Architecture Overview
+
+```
+┌─────────────────────────────────────────────────────┐
+│                    User Interface                    │
+│         (Chat + Portfolio Manager + Settings)        │
+└────────────────────┬────────────────────────────────┘
+                     │
+┌────────────────────▼────────────────────────────────┐
+│                 StockChatAgent                       │
+│   - Context analysis                                 │
+│   - Portfolio mapping                                │
+│   - Hold/Sell/Buy evaluation                         │
+│   - Reasoning generation                             │
+└──────┬──────────────────────┬───────────────────────┘
+       │                      │
+┌──────▼──────┐    ┌──────────▼──────────────────────┐
+│  Market     │    │       Background Tools           │
+│  Data Tool  │    │  ┌─────────────────────────────┐ │
+│             │    │  │ YouTube Tool                │ │
+│ - Price     │    │  │ - Fetch new videos          │ │
+│ - PE ratio  │    │  │ - Extract transcripts       │ │
+│ - News feed │    │  │ - Summarize analyst view    │ │
+└─────────────┘    │  └─────────────────────────────┘ │
+                   │  ┌─────────────────────────────┐ │
+                   │  │ Twitter/X Tool              │ │
+                   │  │ - Fetch analyst tweets      │ │
+                   │  │ - Filter by ticker mentions │ │
+                   │  │ - Sentiment extraction      │ │
+                   │  └─────────────────────────────┘ │
+                   │  ┌─────────────────────────────┐ │
+                   │  │ Instagram Tool (future)     │ │
+                   │  │ - Monitor reel posts        │ │
+                   │  │ - Transcribe video content  │ │
+                   │  │ - Extract stock mentions    │ │
+                   │  └─────────────────────────────┘ │
+                   └─────────────────────────────────┘
+                                  │
+┌─────────────────────────────────▼───────────────────┐
+│                   Data Store                         │
+│   Portfolio | Analysts | Evaluations | Raw Content   │
+└─────────────────────────────────────────────────────┘
+```
+
+---
+
+## Phased Roadmap
+
+### Phase 1 — Core Chat Agent (MVP)
+**Goal:** Validate the core evaluation loop before any social media integration.
+
+- User inputs portfolio (tickers + quantities)
+- User types a context in chat: *"Fed raised rates today"*, *"NVDA missed earnings"*
+- Agent analyzes each relevant stock in portfolio against that context
+- Returns per-stock: summary, outlook, and Hold/Sell/Buy More reasoning
+- Simple web UI: chat panel + portfolio sidebar
+
+**Stack:**
+- Backend: Python + FastAPI
+- AI: Claude API (`claude-sonnet-4-6`)
+- Storage: SQLite (portfolio + chat history)
+- Frontend: React + TailwindCSS
+
+---
+
+### Phase 2 — Market Data Integration
+**Goal:** Ground the agent's analysis in real market data.
+
+- Integrate market data API (Yahoo Finance / Alpha Vantage / Tiingo)
+- Agent can pull live price, P/E, 52-week range, recent news headlines
+- Add daily automated portfolio summary (scheduled background job)
+- Email/push notification on significant signal changes
+
+---
+
+### Phase 3 — YouTube Analyst Tracking
+**Goal:** First social media platform — cleanest legal path.
+
+- User adds YouTube channel URLs of analysts they follow
+- Background job (daily): fetch new videos from each channel
+- Extract transcripts via `youtube-transcript-api` (official captions)
+- For videos without captions: use `yt-dlp` + OpenAI Whisper transcription
+- Agent processes transcript: extract stock mentions, analyst stance, reasoning
+- Match mentions against user portfolio → generate evaluation
+
+**Why YouTube first:** Official transcript API exists, legally clean, financial analysts are extremely active on the platform.
+
+---
+
+### Phase 4 — Twitter/X Integration
+**Goal:** Real-time signal layer from analyst tweets.
+
+- User adds Twitter/X handles of analysts they follow
+- Use official X API v2 (Basic tier ~$100/mo) to fetch recent tweets
+- Filter tweets by ticker mentions matching user portfolio
+- Agent extracts sentiment and stance per stock
+- Merge with YouTube signals for consolidated evaluation
+
+---
+
+### Phase 5 — Instagram Integration
+**Goal:** Complete the social media trifecta.
+
+- User adds Instagram handles of analysts they follow
+- Options (TBD based on legal assessment at Phase 5):
+  - Third-party scraping service (e.g., Apify Instagram Scraper)
+  - User provides their own Instagram session token
+- Extract reel captions + video transcription (Whisper)
+- Same pipeline as YouTube: stock mentions → portfolio match → evaluation
+
+---
+
+## Future Features (Roadmap Ideas)
+
+| Feature | Description |
+|---|---|
+| **Analyst credibility scoring** | Track how accurate each analyst's past calls were against actual stock performance |
+| **Conflict detection** | "Analyst A says Buy NVDA, Analyst B says Sell — here's why they disagree" |
+| **Portfolio gap analysis** | Based on analyst content, surface stocks they're bullish on that you don't hold |
+| **Signal change alerts** | Notify when an analyst who previously said Hold now says Sell |
+| **Sentiment timeline** | Visualize how analyst sentiment on a stock has shifted over weeks/months |
+| **Multi-analyst consensus** | Aggregate stance across all your analysts: majority says Hold, 1 outlier says Sell |
+| **Watchlist mode** | Track stocks you don't own yet but analysts are discussing |
+
+---
+
+## Legal & Compliance Notes
+
+### What protects us
+- We **evaluate**, not **recommend** — user makes the final decision
+- Explicit disclaimers on all evaluations: *"This is not financial advice"*
+- User-configured sources — we process content the user already follows publicly
+
+### Risks to manage
+
+| Risk | Mitigation |
+|---|---|
+| SEC/FINRA — classified as Investment Advisor | Keep all output framed as "evaluation based on content" not advice. Add prominent disclaimers. Consult a securities attorney before launch. |
+| Platform ToS (Instagram, Twitter scraping) | Use official APIs where they exist. Use third-party scraping services (Apify) that absorb ToS risk for Instagram. |
+| Copyright — storing/reproducing analyst content | Store summaries and extracted insights, not full transcripts. Transformative use. |
+| GDPR/CCPA — user portfolio + social data | Privacy policy required. User data stored locally or with explicit consent. |
+
+---
+
+## Data Models
+
+### Portfolio
+```
+{
+  "user_id": "...",
+  "holdings": [
+    { "ticker": "AAPL", "shares": 50, "avg_cost": 172.30 },
+    { "ticker": "NVDA", "shares": 10, "avg_cost": 480.00 }
+  ]
+}
+```
+
+### Analyst Source
+```
+{
+  "user_id": "...",
+  "platform": "youtube" | "twitter" | "instagram",
+  "handle": "...",
+  "url": "...",
+  "last_fetched": "2026-06-23T00:00:00Z"
+}
+```
+
+### Evaluation
+```
+{
+  "ticker": "NVDA",
+  "source": "YouTube: @AnalystName — video title",
+  "signal": "Bearish — mentioned supply chain concerns and reduced guidance",
+  "stance": "Hold" | "Sell" | "Buy More",
+  "reasoning": "...",
+  "confidence": "low" | "medium" | "high",
+  "generated_at": "2026-06-23T08:00:00Z"
+}
+```
+
+---
+
+## Disclaimer
+
+StockChat is an informational tool. All evaluations are generated by AI based on publicly available content from user-configured analyst sources. Nothing produced by StockChat constitutes financial advice, investment recommendations, or endorsement of any security. Always consult a qualified financial advisor before making investment decisions.

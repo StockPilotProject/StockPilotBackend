@@ -1,0 +1,17 @@
+from typing import List, Optional
+from langgraph.graph import MessagesState
+from app.models.portfolio import Portfolio
+from app.models.evaluation import StockEvaluation
+from app.models.market_data import MarketData
+
+
+class AgentState(MessagesState):
+    """Shared state passed between all nodes in the StockChat graph."""
+    user_id: str
+    portfolio: Optional[Portfolio]
+    context: str                          # user-provided context (text or YouTube summary)
+    youtube_source: Optional[str]         # original YouTube URL if context came from a video
+    tickers_of_interest: List[str]        # tickers identified as relevant to the context
+    market_data: List[MarketData]         # live market data fetched per ticker
+    evaluations: List[StockEvaluation]    # accumulated per-stock evaluations
+    invalid_tickers: List[str]            # tickers that failed yfinance lookup
