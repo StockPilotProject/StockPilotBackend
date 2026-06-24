@@ -1,22 +1,49 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { useAuth } from "./AuthContext";
+import * as db from "../lib/db";
 
 const PortfolioContext = createContext();
 
 export function PortfolioProvider({ children }) {
-  const [holdings, setHoldings] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("sc-portfolio") || "[]");
-    } catch {
-      return [];
-    }
-  });
+  const { user } = useAuth();
+  const [holdings, setHoldings] = useState([]);
+  const [loading, setLoading] = useState(true);
 
+  // Load holdings from Supabase when the user logs in
   useEffect(() => {
-    localStorage.setItem("sc-portfolio", JSON.stringify(holdings));
-  }, [holdings]);
+    if (!user) {
+      setHoldings([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    db.fetchHoldings()
+      .then(setHoldings)
+      .catch((e) => console.error("[portfolio] load failed", e))
+      .finally(() => setLoading(false));
+  }, [user]);
+
+  const addHolding = useCallback(
+    async (holding) => {
+      if (!user) return;
+      const saved = await db.addHolding(holding, user.id);
+      setHoldings((prev) => {
+        const without = prev.filter((h) => h.ticker !== saved.ticker);
+        return [...without, saved];
+      });
+    },
+    [user]
+  );
+
+  const removeHolding = useCallback(async (ticker) => {
+    await db.removeHolding(ticker);
+    setHoldings((prev) => prev.filter((h) => h.ticker !== ticker));
+  }, []);
 
   return (
-    <PortfolioContext.Provider value={{ holdings, setHoldings }}>
+    <PortfolioContext.Provider
+      value={{ holdings, loading, addHolding, removeHolding }}
+    >
       {children}
     </PortfolioContext.Provider>
   );

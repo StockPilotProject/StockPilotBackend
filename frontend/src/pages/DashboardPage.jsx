@@ -1,4 +1,7 @@
+import { useState, useEffect } from "react";
 import { usePortfolio } from "../context/PortfolioContext";
+import { useAuth } from "../context/AuthContext";
+import { fetchRecentEvaluations } from "../lib/db";
 
 const stanceColors = {
   Hold:       "bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400",
@@ -18,10 +21,15 @@ function StatCard({ label, value, sub }) {
 
 export default function DashboardPage() {
   const { holdings } = usePortfolio();
+  const { user } = useAuth();
+  const [recentEvaluations, setRecentEvaluations] = useState([]);
 
-  const recentEvaluations = JSON.parse(
-    sessionStorage.getItem("sc-recent-evals") || "[]"
-  );
+  useEffect(() => {
+    if (!user) return;
+    fetchRecentEvaluations(20)
+      .then(setRecentEvaluations)
+      .catch((e) => console.error("[dashboard] load evals failed", e));
+  }, [user]);
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-gray-50 dark:bg-gray-950">

@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import { useAuth } from "../context/AuthContext";
+import * as db from "../lib/db";
 
 const PLATFORMS = [
   {
@@ -63,32 +65,44 @@ function AnalystCard({ analyst, onRemove }) {
 }
 
 export default function AnalystsPage() {
-  const [analysts, setAnalysts] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("sc-analysts") || "[]");
-    } catch {
-      return [];
-    }
-  });
+  const { user } = useAuth();
+  const [analysts, setAnalysts] = useState([]);
   const [platform, setPlatform] = useState("youtube");
   const [handle, setHandle] = useState("");
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("sc-analysts", JSON.stringify(analysts));
-  }, [analysts]);
+    if (!user) return;
+    db.fetchAnalysts()
+      .then(setAnalysts)
+      .catch((e) => console.error("[analysts] load failed", e));
+  }, [user]);
 
-  function addAnalyst(e) {
+  async function addAnalyst(e) {
     e.preventDefault();
-    if (!handle.trim()) return;
-    setAnalysts((prev) => [
-      ...prev,
-      { id: Date.now(), platform, handle: handle.trim() },
-    ]);
-    setHandle("");
+    if (!handle.trim() || !user) return;
+    setSaving(true);
+    try {
+      const saved = await db.addAnalyst(
+        { platform, handle: handle.trim(), url: null },
+        user.id
+      );
+      setAnalysts((prev) => [...prev, saved]);
+      setHandle("");
+    } catch (err) {
+      console.error("[analysts] add failed", err);
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function removeAnalyst(id) {
-    setAnalysts((prev) => prev.filter((a) => a.id !== id));
+  async function removeAnalyst(id) {
+    try {
+      await db.removeAnalyst(id);
+      setAnalysts((prev) => prev.filter((a) => a.id !== id));
+    } catch (err) {
+      console.error("[analysts] remove failed", err);
+    }
   }
 
   const byPlatform = PLATFORMS.map((p) => ({
@@ -149,10 +163,10 @@ export default function AnalystsPage() {
             />
             <button
               type="submit"
-              disabled={!handle.trim()}
+              disabled={!handle.trim() || saving}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-medium rounded-xl px-5 py-2.5 transition-colors"
             >
-              Add
+              {saving ? "Adding…" : "Add"}
             </button>
           </div>
         </form>

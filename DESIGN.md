@@ -8,6 +8,33 @@ StockChat is an autonomous AI agent platform that monitors your favorite financi
 
 ---
 
+## Implementation Status (as of 2026-06)
+
+### Built
+- **Agent graph (LangGraph)** — `youtube_agent → orchestrator → market_data_agent → evaluation_agent`
+  - `youtube_agent` — pass-through for text; fetches + summarizes transcript when given a YouTube URL (`youtube-transcript-api`)
+  - `orchestrator` — selects which portfolio tickers are relevant to the context
+  - `market_data_agent` — live price/PE/52w/news via `yfinance`, validates tickers
+  - `evaluation_agent` — Hold/Sell/Buy More + reasoning grounded in market data, JSON-structured output
+- **Backend** — FastAPI, `POST /api/chat`, structured per-node logging (`app/logger.py`), global exception handler
+- **LLM provider** — abstracted in `app/config.py`; currently **Google Gemini** (`gemini-2.5-flash`) for free-tier dev, swappable to Claude/OpenAI in one line
+- **Frontend** — React + Vite + Tailwind; pages: Chat, Dashboard, Analysts; dark/light mode; responsive collapsing sidebar
+- **Auth** — Supabase Google OAuth, protected routes, auto-profile creation trigger
+- **Database** — Supabase Postgres schema with Row Level Security: `profiles`, `holdings`, `analyst_sources`, `evaluations` (see `supabase/schema.sql`)
+
+- **Persistence** — portfolio (`holdings`), analysts (`analyst_sources`), and evaluation history (`evaluations`) all stored in Supabase Postgres, scoped per-user via RLS. Frontend reads/writes Supabase directly (`frontend/src/lib/db.js`); backend stays a stateless agent service.
+
+### Not started
+- Phase 4 (Twitter/X), Phase 5 (Instagram), background analyst monitoring, notifications
+
+### Key decisions made
+- **LangGraph over Strands** — maturity, native Claude support, clean conditional routing
+- **Supabase over Clerk + separate DB** — bundles Auth + Postgres in one free tier
+- **Gemini for dev** — Anthropic API costs avoided during build; provider swap is one line
+- **Mobile path** — stay web-first; wrap with Capacitor later (high React reuse). Keep API base URL configurable, stay responsive.
+
+---
+
 ## Problem Statement
 
 Retail investors already have a trusted circle of analysts they follow across social media. Their current workflow:

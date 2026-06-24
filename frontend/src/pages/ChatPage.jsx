@@ -3,13 +3,13 @@ import PortfolioPanel from "../components/PortfolioPanel";
 import ChatPanel from "../components/ChatPanel";
 
 export default function ChatPage() {
-  const { holdings, setHoldings } = usePortfolio();
+  const { holdings } = usePortfolio();
 
   return (
     <div className="flex h-screen overflow-hidden">
       {/* Portfolio sidebar */}
       <div className="w-72 flex-shrink-0 border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex flex-col">
-        <PortfolioPanel holdings={holdings} onChange={setHoldings} />
+        <PortfolioPanel />
       </div>
 
       {/* Chat */}

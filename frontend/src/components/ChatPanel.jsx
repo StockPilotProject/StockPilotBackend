@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import EvaluationCard from "./EvaluationCard";
 import { evaluatePortfolio } from "../api";
+import { saveEvaluations } from "../lib/db";
+import { useAuth } from "../context/AuthContext";
 
 function Message({ msg }) {
   if (msg.type === "user") {
@@ -77,6 +79,7 @@ function Message({ msg }) {
 }
 
 export default function ChatPanel({ holdings }) {
+  const { user } = useAuth();
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -112,12 +115,16 @@ export default function ChatPanel({ holdings }) {
         portfolio: holdings,
       });
 
-      // Persist to sessionStorage for Dashboard
-      const existing = JSON.parse(sessionStorage.getItem("sc-recent-evals") || "[]");
-      sessionStorage.setItem(
-        "sc-recent-evals",
-        JSON.stringify([...report.evaluations, ...existing].slice(0, 50))
-      );
+      // Persist evaluations to Supabase (append-only history)
+      try {
+        await saveEvaluations(report.evaluations, {
+          userId: user.id,
+          context: userMsg,
+          youtubeSource,
+        });
+      } catch (e) {
+        console.error("[evaluations] save failed", e);
+      }
 
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking"),
