@@ -26,6 +26,7 @@ StockChat is an autonomous AI agent platform that monitors your favorite financi
 
 ### Not started
 - Phase 4 (Twitter/X), Phase 5 (Instagram), background analyst monitoring, notifications
+- **Broker portfolio sync** (planned — see Roadmap)
 
 ### Key decisions made
 - **LangGraph over Strands** — maturity, native Claude support, clean conditional routing
@@ -235,6 +236,41 @@ def evaluation_agent(state, llm):
 | **Sentiment timeline** | Visualize how analyst sentiment on a stock has shifted over weeks/months |
 | **Multi-analyst consensus** | Aggregate stance across all your analysts: majority says Hold, 1 outlier says Sell |
 | **Watchlist mode** | Track stocks you don't own yet but analysts are discussing |
+
+---
+
+## Planned: Broker Portfolio Sync
+
+Let users connect a brokerage account (Robinhood, Fidelity, etc.) so their portfolio
+auto-populates and stays current — no manual ticker entry.
+
+### Architecture — pluggable `PortfolioSource`
+Mirror the LLM-provider abstraction: one interface, swappable implementations. The rest
+of the app consumes normalized `{ ticker, shares, avg_cost }` holdings and doesn't care
+where they came from.
+
+```
+PortfolioSource (interface)  .get_holdings() → [Holding]
+   ├── ManualSource        (current manual entry)
+   ├── RobinhoodMCPSource   (user already has a Robinhood MCP returning holdings)
+   └── AggregatorSource     (SnapTrade — covers Robinhood, Fidelity, Schwab, …)
+```
+
+### Decisions made
+- **Sync model: broker is source of truth** — when connected, synced holdings replace manual entry; portfolio mirrors the real account.
+- **Read-only** — holdings only, never trading. Keeps the "evaluate, don't advise" posture and minimizes risk/compliance surface.
+- **Vendor leaning: SnapTrade** over Plaid — brokerage-native, self-serve signup, usable free tier for dev + early users (Plaid Investments is bank-oriented and sales-gated). Per-connection pricing kicks in only at scale.
+
+### Build plan (when resumed)
+1. `PortfolioSource` interface + `connected_accounts` table (broker, status, last_synced)
+2. Refactor current manual entry into `ManualSource`
+3. Build against a **mock connector** first (sample holdings) — the interface, sync logic, and "Connect a broker" UI are identical regardless of real provider
+4. Plug in the real connector (SnapTrade or the existing Robinhood MCP) — a single implementation, everything else already built
+
+### Caveat
+Brokerage data is far more sensitive than current stored data: requires secure token
+storage, encryption, a privacy policy, and likely the aggregator's compliance terms.
+Address before any real broker connection goes live.
 
 ---
 
