@@ -6,6 +6,7 @@ import Sidebar from "./components/Sidebar";
 import ChatPage from "./pages/ChatPage";
 import DashboardPage from "./pages/DashboardPage";
 import AnalystsPage from "./pages/AnalystsPage";
+import BrokersPage from "./pages/BrokersPage";
 import LoginPage from "./pages/LoginPage";
 
 function Layout({ children }) {
@@ -40,6 +41,7 @@ function AppRoutes() {
       <Route path="/chat" element={<Protected><Layout><ChatPage /></Layout></Protected>} />
       <Route path="/dashboard" element={<Protected><Layout><DashboardPage /></Layout></Protected>} />
       <Route path="/analysts" element={<Protected><Layout><AnalystsPage /></Layout></Protected>} />
+      <Route path="/brokers" element={<Protected><Layout><BrokersPage /></Layout></Protected>} />
     </Routes>
   );
 }

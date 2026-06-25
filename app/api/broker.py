@@ -3,15 +3,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+import os
 from app.auth import get_current_user_id
 from app import store
 from app.portfolio.sources import get_broker_source, available_brokers
-from app.brokers import robinhood
+from app.brokers import robinhood, robinhood_mock
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-FRONTEND_URL = __import__("os").getenv("FRONTEND_URL", "http://localhost:5173")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
+ROBINHOOD_MOCK = os.getenv("ROBINHOOD_MOCK", "false").lower() == "true"
 
 
 class ConnectRequest(BaseModel):
@@ -68,7 +70,16 @@ def robinhood_connect(user_id: str = Depends(get_current_user_id)):
     """
     Begin the Robinhood OAuth flow. Returns an authorization URL the frontend
     redirects the user to. Also used for 'refresh' (re-auth each time).
+
+    In dev (ROBINHOOD_MOCK=true) this short-circuits OAuth: it syncs seeded
+    holdings directly and returns them, so no redirect is needed.
     """
+    if ROBINHOOD_MOCK:
+        holdings = robinhood_mock.fetch_holdings_mock()
+        rows = store.write_broker_snapshot(user_id, "robinhood", holdings)
+        logger.info("Robinhood MOCK | %d holding(s) synced", len(rows))
+        return {"mock": True, "holdings": rows}
+
     try:
         url = robinhood.build_authorization_url(user_id)
     except Exception as e:

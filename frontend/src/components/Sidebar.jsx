@@ -30,6 +30,15 @@ const NAV = [
       </svg>
     ),
   },
+  {
+    to: "/brokers",
+    label: "Brokers",
+    icon: (
+      <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11m16-11v11M8 14v3m4-3v3m4-3v3" />
+      </svg>
+    ),
+  },
 ];
 
 export default function Sidebar() {
