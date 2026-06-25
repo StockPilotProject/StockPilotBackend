@@ -83,10 +83,7 @@ export default function AnalystsPage() {
     if (!handle.trim() || !user) return;
     setSaving(true);
     try {
-      const saved = await db.addAnalyst(
-        { platform, handle: handle.trim(), url: null },
-        user.id
-      );
+      const saved = await db.addAnalyst({ platform, handle: handle.trim(), url: null });
       setAnalysts((prev) => [...prev, saved]);
       setHandle("");
     } catch (err) {

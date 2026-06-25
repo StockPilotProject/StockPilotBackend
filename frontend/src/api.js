@@ -1,16 +1,7 @@
-import axios from "axios";
+import { apiSend } from "./lib/client";
 
-const client = axios.create({ baseURL: "/api" });
-
-export async function evaluatePortfolio({ userId, context, portfolio }) {
-  const { data } = await client.post("/chat", {
-    user_id: userId,
-    context,
-    portfolio: {
-      user_id: userId,
-      holdings: portfolio,
-    },
-  });
+export async function evaluatePortfolio({ context }) {
+  const data = await apiSend("/chat", "POST", { context });
   return {
     report: data.report,
     invalidTickers: data.invalid_tickers || [],

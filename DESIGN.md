@@ -396,7 +396,7 @@ PortfolioSource (interface)  .get_holdings() → [Holding]
 ```
 
 ### Decisions made
-- **Sync model: broker is source of truth** — when connected, synced holdings replace manual entry; portfolio mirrors the real account.
+- **Sync model: merge with broker priority** — when connected, show all broker holdings plus any manual holdings the broker does NOT report. For a ticker held both ways, the broker version wins (manual duplicate suppressed). Manual holdings are labeled "Manual"; broker holdings labeled with the broker name and are read-only. Manual and broker holdings are stored as independent rows (`unique(user_id, ticker, source)`) so broker sync can never destroy manual data.
 - **Read-only** — holdings only, never trading. Keeps the "evaluate, don't advise" posture and minimizes risk/compliance surface.
 - **Vendor leaning: SnapTrade** over Plaid — brokerage-native, self-serve signup, usable free tier for dev + early users (Plaid Investments is bank-oriented and sales-gated). Per-connection pricing kicks in only at scale.
 

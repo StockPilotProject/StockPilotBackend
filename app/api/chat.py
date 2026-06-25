@@ -1,19 +1,19 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import List, Optional
 from app.config import LLM
 from app.graph.graph import build_graph
-from app.models.portfolio import Portfolio
+from app.models.portfolio import Portfolio, Holding
 from app.models.evaluation import EvaluationReport
+from app.auth import get_current_user_id
+from app import store
 
 router = APIRouter()
 graph = build_graph(LLM)
 
 
 class ChatRequest(BaseModel):
-    user_id: str
     context: str
-    portfolio: Portfolio
 
 
 class ChatResponse(BaseModel):
@@ -23,10 +23,20 @@ class ChatResponse(BaseModel):
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
+    # Backend loads the user's portfolio — frontend only sends the context.
+    holdings_rows = store.get_holdings(user_id)
+    portfolio = Portfolio(
+        user_id=user_id,
+        holdings=[
+            Holding(ticker=h["ticker"], shares=h["shares"], avg_cost=h.get("avg_cost"))
+            for h in holdings_rows
+        ],
+    )
+
     result = await graph.ainvoke({
-        "user_id": req.user_id,
-        "portfolio": req.portfolio,
+        "user_id": user_id,
+        "portfolio": portfolio,
         "context": req.context,
         "youtube_source": None,
         "tickers_of_interest": [],
@@ -37,10 +47,19 @@ async def chat(req: ChatRequest):
     })
 
     report = EvaluationReport(
-        user_id=req.user_id,
-        context=result["context"],  # use the (possibly summarized) context
+        user_id=user_id,
+        context=result["context"],
         evaluations=result["evaluations"],
     )
+
+    # Persist evaluation history server-side.
+    store.save_evaluations(
+        user_id,
+        result["evaluations"],
+        context=result["context"],
+        youtube_source=result.get("youtube_source"),
+    )
+
     return ChatResponse(
         report=report,
         invalid_tickers=result.get("invalid_tickers", []),
