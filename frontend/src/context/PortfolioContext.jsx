@@ -71,6 +71,12 @@ export function PortfolioProvider({ children }) {
   }, []);
 
   const connect = useCallback(async (brokerName) => {
+    if (brokerName === "robinhood") {
+      // OAuth: redirect the user to Robinhood; the backend callback syncs holdings.
+      const { authorization_url } = await broker.robinhoodConnect();
+      window.location.href = authorization_url;
+      return;
+    }
     await broker.connectBroker(brokerName);
     await reload();
   }, [reload]);

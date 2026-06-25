@@ -1,9 +1,18 @@
+import { useEffect } from "react";
 import { usePortfolio } from "../context/PortfolioContext";
 import PortfolioPanel from "../components/PortfolioPanel";
 import ChatPanel from "../components/ChatPanel";
 
 export default function ChatPage() {
   const { holdings } = usePortfolio();
+
+  // Clean up the ?broker=connected|error param after returning from OAuth.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("broker")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   return (
     <div className="flex h-screen overflow-hidden">

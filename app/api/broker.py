@@ -1,60 +1,29 @@
 import logging
-from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from app.auth import get_current_user_id
-from app.supa import service_client
+from app import store
 from app.portfolio.sources import get_broker_source, available_brokers
+from app.brokers import robinhood
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+FRONTEND_URL = __import__("os").getenv("FRONTEND_URL", "http://localhost:5173")
 
 
 class ConnectRequest(BaseModel):
     broker: str
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _sync_holdings(user_id: str, broker: str) -> list[dict]:
-    """
-    Pull holdings from the broker source and make them the source of truth
-    for that broker: replace any existing broker-sourced rows with fresh ones.
-    Manual holdings are left untouched in the DB (hidden by the UI while connected).
-    """
+    """Pull holdings from a synchronous broker source and write the snapshot."""
     source = get_broker_source(broker)
-    source_tag = f"broker:{broker}"
-    sb = service_client()
-
-    holdings = source.get_holdings()
-
-    # Remove this broker's previous holdings, then insert the fresh set.
-    sb.table("holdings").delete().eq("user_id", user_id).eq("source", source_tag).execute()
-
-    rows = [
-        {
-            "user_id": user_id,
-            "ticker": h.ticker,
-            "shares": h.shares,
-            "avg_cost": h.avg_cost,
-            "source": source_tag,
-        }
-        for h in holdings
-    ]
-    if rows:
-        # Broker rows are independent of manual rows (unique on user_id,ticker,source),
-        # so manual holdings are never touched.
-        sb.table("holdings").upsert(rows, on_conflict="user_id,ticker,source").execute()
-
-    sb.table("connected_accounts").update(
-        {"last_synced": _now(), "status": "connected"}
-    ).eq("user_id", user_id).eq("broker", broker).execute()
-
-    logger.info("Broker sync | user=%s broker=%s holdings=%d", user_id, broker, len(rows))
-    return rows
+    holdings = store.write_broker_snapshot(user_id, broker, source.get_holdings())
+    logger.info("Broker sync | user=%s broker=%s holdings=%d", user_id, broker, len(holdings))
+    return holdings
 
 
 @router.get("/broker/available")
@@ -64,31 +33,16 @@ def list_available():
 
 @router.get("/broker/status")
 def status(user_id: str = Depends(get_current_user_id)):
-    res = service_client().table("connected_accounts").select(
-        "broker, status, last_synced"
-    ).eq("user_id", user_id).execute()
-    return {"accounts": res.data}
+    return {"accounts": store.get_connected_accounts(user_id)}
 
 
 @router.post("/broker/connect")
 def connect(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
+    """Connect a synchronous broker source (e.g. mock). Robinhood uses its own OAuth flow."""
     try:
-        get_broker_source(req.broker)  # validate
+        holdings = _sync_holdings(user_id, req.broker)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-
-    sb = service_client()
-    sb.table("connected_accounts").upsert(
-        {
-            "user_id": user_id,
-            "broker": req.broker,
-            "status": "connected",
-            "last_synced": _now(),
-        },
-        on_conflict="user_id,broker",
-    ).execute()
-
-    holdings = _sync_holdings(user_id, req.broker)
     return {"broker": req.broker, "holdings": holdings}
 
 
@@ -103,10 +57,47 @@ def sync(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
 
 @router.post("/broker/disconnect")
 def disconnect(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
-    sb = service_client()
-    source_tag = f"broker:{req.broker}"
-    # Remove broker-sourced holdings; manual holdings reappear.
-    sb.table("holdings").delete().eq("user_id", user_id).eq("source", source_tag).execute()
-    sb.table("connected_accounts").delete().eq("user_id", user_id).eq("broker", req.broker).execute()
+    store.delete_broker(user_id, req.broker)
     logger.info("Broker disconnect | user=%s broker=%s", user_id, req.broker)
     return {"broker": req.broker, "disconnected": True}
+
+
+# ---------------- Robinhood OAuth flow (ephemeral token) ----------------
+@router.post("/broker/robinhood/connect")
+def robinhood_connect(user_id: str = Depends(get_current_user_id)):
+    """
+    Begin the Robinhood OAuth flow. Returns an authorization URL the frontend
+    redirects the user to. Also used for 'refresh' (re-auth each time).
+    """
+    try:
+        url = robinhood.build_authorization_url(user_id)
+    except Exception as e:
+        logger.error("Robinhood connect failed: %s", e)
+        raise HTTPException(status_code=502, detail=f"Robinhood connect failed: {e}")
+    return {"authorization_url": url}
+
+
+@router.get("/broker/robinhood/callback")
+def robinhood_callback(code: str = "", state: str = "", error: str = ""):
+    """
+    OAuth redirect target (browser, no auth header — identity carried by `state`).
+    Exchanges the code, fetches holdings via MCP, stores the snapshot, and DISCARDS
+    the token. Then redirects the user back to the app.
+    """
+    if error:
+        return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")
+
+    pending = robinhood.consume_state(state)
+    if not pending or not code:
+        return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")
+
+    try:
+        token = robinhood.exchange_code(code, pending["code_verifier"])
+        holdings = robinhood.fetch_holdings(token)          # token in memory only
+        store.write_broker_snapshot(pending["user_id"], "robinhood", holdings)
+        # token goes out of scope here — never persisted, never logged
+    except Exception as e:
+        logger.error("Robinhood callback failed: %s", e)
+        return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")
+
+    return RedirectResponse(f"{FRONTEND_URL}/chat?broker=connected")

@@ -3,7 +3,58 @@ All Supabase data operations, scoped to a verified user_id.
 Uses the service-role client (bypasses RLS) — callers MUST pass a user_id
 that came from a verified token (see app/auth.py).
 """
+from datetime import datetime, timezone
 from app.supa import service_client
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ---------------- Broker snapshots ----------------
+def write_broker_snapshot(user_id: str, broker: str, holdings: list) -> list[dict]:
+    """
+    Replace a broker's holdings for a user with a fresh snapshot, and mark the
+    broker connected. Holdings are `Holding`-like objects (ticker, shares, avg_cost).
+    Used by both the mock connector and the Robinhood ephemeral-token flow.
+    """
+    sb = service_client()
+    tag = f"broker:{broker}"
+
+    sb.table("holdings").delete().eq("user_id", user_id).eq("source", tag).execute()
+
+    rows = [
+        {
+            "user_id": user_id,
+            "ticker": h.ticker,
+            "shares": h.shares,
+            "avg_cost": h.avg_cost,
+            "source": tag,
+        }
+        for h in holdings
+    ]
+    if rows:
+        sb.table("holdings").upsert(rows, on_conflict="user_id,ticker,source").execute()
+
+    sb.table("connected_accounts").upsert(
+        {"user_id": user_id, "broker": broker, "status": "connected", "last_synced": _now()},
+        on_conflict="user_id,broker",
+    ).execute()
+    return rows
+
+
+def get_connected_accounts(user_id: str) -> list[dict]:
+    res = service_client().table("connected_accounts").select(
+        "broker, status, last_synced"
+    ).eq("user_id", user_id).execute()
+    return res.data or []
+
+
+def delete_broker(user_id: str, broker: str) -> None:
+    sb = service_client()
+    tag = f"broker:{broker}"
+    sb.table("holdings").delete().eq("user_id", user_id).eq("source", tag).execute()
+    sb.table("connected_accounts").delete().eq("user_id", user_id).eq("broker", broker).execute()
 
 
 # ---------------- Holdings ----------------

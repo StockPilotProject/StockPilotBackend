@@ -413,6 +413,75 @@ Address before any real broker connection goes live.
 
 ---
 
+## Robinhood Integration (v1 production path)
+
+**Strategic decision:** Robinhood-first for production. It is the dominant retail broker,
+so one integration covers most target users, and it avoids SnapTrade's per-connected-user
+production cost. StockChat is positioned as the user's **personal agent** for Robinhood —
+"not everyone builds their own agent; StockChat is yours."
+
+(SnapTrade remains a viable dev/testing option and a future multi-broker path, but is paid
+at production scale.)
+
+### How it works — official Robinhood Trading MCP
+Robinhood hosts an MCP server at `https://agent.robinhood.com/mcp/trading` (the official
+"Agentic Trading" feature). It is a standard MCP **OAuth 2.0 protected resource** — any MCP
+client can connect, so StockChat's backend connects as one. Verified discovery metadata:
+
+| Field | Value |
+|---|---|
+| authorization_endpoint | `https://robinhood.com/oauth` |
+| token_endpoint | `https://api.robinhood.com/oauth2/token/` |
+| registration_endpoint | `https://agent.robinhood.com/oauth/trading/register` (Dynamic Client Registration supported) |
+| grant_types | `authorization_code`, `refresh_token` |
+| PKCE | required (`S256`) |
+| client auth | `none` (public client; security via PKCE) |
+| scopes | `internal` (no read-only scope — token is trade-capable) |
+
+### Per-user OAuth flow
+```
+Connect Robinhood → backend builds PKCE authorization URL
+  → redirect user to robinhood.com/oauth (first time: open Agentic account, desktop-only)
+  → callback with code → backend exchanges code at token_endpoint (PKCE verifier)
+  → access token held IN MEMORY ONLY
+  → MCP client calls positions tool → holdings
+  → store holdings snapshot in Supabase → DISCARD token
+```
+
+### Security decision: ephemeral tokens (do NOT persist)
+The MCP only offers a trade-capable scope, so an OAuth token at rest is a serious liability.
+Decision: **never persist Robinhood tokens.**
+- Token lives only in memory during the holdings fetch; never written to DB, never logged.
+- We store only the **holdings snapshot** (tickers + shares — low sensitivity).
+- The whole evaluation pipeline, including background analyst monitoring, runs off the stored
+  snapshot — it never needs the token again.
+- Refresh = user re-authorizes ("Refresh from Robinhood"); we fetch a new snapshot and discard
+  the token again.
+
+**Trust story:** "StockChat never stores your Robinhood credentials. We read your holdings
+once, then forget the connection."
+
+**Accepted tradeoff:** no silent background holdings refresh (user must be present to re-auth).
+This does not hurt the North Star — background analyst evaluation uses the last-synced snapshot.
+
+**Future upgrade (only if silent background refresh is needed):** store the *refresh token*
+under envelope encryption with a key held outside the DB (KMS / secrets manager), never the
+access token. Deliberate future decision, not a v1 need. No DB switch required — Supabase +
+holdings snapshots is fine for v1 since no tokens are stored.
+
+### v1 scope: read-only
+Only read tools (positions/balances) are called. Trade placement is never invoked, despite the
+token being capable of it. Consistent with *evaluate, don't advise*.
+
+### Build phases
+- **Phase A** (no creds needed): OAuth client — Dynamic Client Registration, PKCE authorization
+  URL, callback handler, token exchange, MCP client wiring. Token discarded after fetch.
+- **Phase B** (needs a live Robinhood connect): discover the exact positions tool via
+  `tools/list`, wire `RobinhoodMCPSource.get_holdings()`, plug into the existing
+  connect/sync/merge flow. Stores snapshot as `source = 'broker:robinhood'`.
+
+---
+
 ## Legal & Compliance Notes
 
 ### What protects us
