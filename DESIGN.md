@@ -8,6 +8,68 @@ StockChat is an autonomous AI agent platform that monitors your favorite financi
 
 ---
 
+## North Star (the long-term vision — design everything toward this)
+
+StockChat is not a context cache or a fancier aggregator. The end goal is a **learning system that closes the loop**: it observes what analysts recommend, records what actually happened, learns from the gap, and uses that to keep users grounded and cautious — never overconfident.
+
+Three pillars define the vision. Every small feature should be shaped to fit them so the
+vision assembles incrementally instead of requiring a rewrite.
+
+### 1. Close the loop — recommendation vs. reality
+Don't just store "Analyst X said BUY NVDA." Store **what happened next** (NVDA fell 8% over
+the following month) and **what we learned**. The outcome is the intelligence. This powers
+honest, grounded guidance: "the last 3 times this analyst made this call on a stock like
+this, here's how it played out."
+
+### 2. A strategy library — borrowed wisdom, applied tentatively
+Capture the frameworks top analysts use (candlestick structures, chart patterns, setups) as
+**reusable lenses**, separate from stock-specific observations. When we *observe* a known
+pattern on a user's holding, we can say "this resembles X — here's what that has historically
+tended to mean," always tentatively.
+
+### 3. Do not overfit — stay honest and keep users cautious
+The cautious tone is **enforced by data discipline**, not a UI choice. Hard guardrails:
+
+1. **Base rates first** — a pattern "predicting up" is worthless if the stock rises anyway. Compare against the null.
+2. **Minimum sample size** — never assert a pattern from a handful of instances; below threshold, say "too little data."
+3. **Calibration over confidence** — if we say 70% likely, we should be right ~70% of the time. Track and display this.
+4. **Surface disagreement** — when signals conflict, say so. Don't force a false winner.
+5. **Recency / regime awareness** — patterns from a past market regime may not hold; weight by recency, flag shifts.
+6. **Observation, not law** — always "has historically tended to…", never "will". Reinforces *evaluate, don't recommend*.
+
+### Knowledge architecture (layers that realize the vision)
+
+```
+STRATEGY LIBRARY (reference)    what top analysts teach — reusable lenses
+FACT LEDGER (append-only)       what we observed — market data, mentions, news (immutable, timestamped)
+OUTCOME LEDGER (learning loop)  what actually happened — recommendation → realized move → hit/miss → lesson
+PATTERN OBSERVATIONS            what we recognize now — "doji near 52w high, like strategy P"
+DERIVED NARRATIVE               recency-weighted synthesis — rebuilt from the ledgers, NEVER from itself
+```
+
+**Shared vs. per-user.** The strategy library, fact ledger, outcome ledger, and stock
+narratives are **shared, public/derived knowledge** — reusable across all users (Stock A
+analyzed for User X serves User Y). The per-user layer (holdings, followed analysts, private
+eval history) stays RLS-protected and is overlaid at request time.
+
+**Core rules baked in from day one:**
+- Append, never overwrite — the *change* is often the signal (powers signal-change alerts).
+- The narrative is always derived from the immutable ledgers, never from a previous narrative (or hallucination compounds).
+- Recency is **per-fact-type** (price decays in days; a structural change effectively never).
+- Every evaluation records a **falsifiable claim** we can later check against reality (feeds the outcome ledger).
+
+### Implementation note for the "build small" phase
+Even early tables should anticipate this:
+- `mentions` needs an eventual `outcome` linkage (close the loop later).
+- Narrative synthesis must accept recency weights.
+- Evaluations should store a checkable prediction, not just prose.
+
+Tech stays pragmatic: **Postgres + pgvector (already in Supabase)** model all of this via
+fact/outcome ledgers + join tables + embedded stock narratives. A dedicated graph DB (Neo4j)
+is deferred until relationship-traversal queries actually demand it — likely far off.
+
+---
+
 ## Implementation Status (as of 2026-06)
 
 ### Built
