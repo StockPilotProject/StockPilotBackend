@@ -176,56 +176,76 @@ def _mcp(access_token: str) -> "list[Holding]":
     init.raise_for_status()
     session_id = init.headers.get("Mcp-Session-Id")
 
-    # 2. list tools (Phase B: inspect this to confirm the positions tool name)
-    tools_resp = call("tools/list", {}, session_id)
-    tools = _parse_mcp_response(tools_resp).get("result", {}).get("tools", [])
-    tool_names = [t.get("name", "") for t in tools]
-    logger.info("Robinhood MCP tools: %s", tool_names)
+    # 2. List accounts (positions require an account_number argument).
+    accounts_resp = call("tools/call", {"name": "get_accounts", "arguments": {}}, session_id)
+    account_numbers = _extract_account_numbers(_parse_mcp_response(accounts_resp).get("result", {}))
+    logger.info("RH MCP | %d account(s) found", len(account_numbers))
 
-    positions_tool = next(
-        (n for n in tool_names if any(k in n.lower() for k in ("position", "holding"))),
-        None,
-    )
-    if not positions_tool:
-        raise RuntimeError(
-            f"Could not find a positions tool among Robinhood MCP tools: {tool_names}"
+    # 3. Fetch positions per account and aggregate.
+    holdings: list[Holding] = []
+    for acct in account_numbers:
+        pos_resp = call(
+            "tools/call",
+            {"name": "get_equity_positions", "arguments": {"account_number": acct}},
+            session_id,
         )
+        holdings.extend(_normalize_holdings(_parse_mcp_response(pos_resp).get("result", {})))
 
-    # 3. call the positions tool
-    result = call("tools/call", {"name": positions_tool, "arguments": {}}, session_id)
-    payload = _parse_mcp_response(result).get("result", {})
-    return _normalize_holdings(payload)
+    merged = _merge_holdings(holdings)
+    logger.info("RH MCP | %d holding(s) synced", len(merged))
+    return merged
+
+
+def _extract_account_numbers(result: dict) -> list[str]:
+    data = _result_json(result)
+    accounts = (data or {}).get("accounts", []) if isinstance(data, dict) else []
+    return [a["account_number"] for a in accounts if not a.get("deactivated")]
+
+
+def _result_json(result: dict):
+    """MCP tool results wrap JSON in content[0].text or structuredContent."""
+    if isinstance(result.get("structuredContent"), (dict, list)):
+        sc = result["structuredContent"]
+        return sc.get("data", sc) if isinstance(sc, dict) else sc
+    content = result.get("content") or []
+    if content and isinstance(content, list):
+        try:
+            parsed = json.loads(content[0].get("text", ""))
+            return parsed.get("data", parsed) if isinstance(parsed, dict) else parsed
+        except Exception:
+            return None
+    return None
+
+
+def _merge_holdings(holdings: list) -> list:
+    """Sum shares for the same ticker across accounts (keep first avg_cost)."""
+    merged: dict[str, Holding] = {}
+    for h in holdings:
+        if h.ticker in merged:
+            merged[h.ticker].shares += h.shares
+        else:
+            merged[h.ticker] = h
+    return list(merged.values())
 
 
 def _normalize_holdings(mcp_result: dict) -> "list[Holding]":
-    """
-    Convert the MCP positions result into our Holding shape.
-    Phase B: pin to the real response schema once observed live. This handles the
-    common MCP shape where structured data is under `structuredContent` or a JSON
-    string in `content[0].text`.
-    """
-    data = mcp_result.get("structuredContent")
-    if data is None:
-        content = mcp_result.get("content") or []
-        if content and isinstance(content, list):
-            text = content[0].get("text", "")
-            try:
-                data = json.loads(text)
-            except Exception:
-                data = None
+    """Convert an MCP get_equity_positions result into our Holding shape."""
+    data = _result_json(mcp_result)
 
     positions = []
     if isinstance(data, dict):
-        positions = data.get("positions") or data.get("results") or []
+        positions = data.get("positions") or data.get("results") or data.get("equity_positions") or []
     elif isinstance(data, list):
         positions = data
 
     holdings: list[Holding] = []
     for p in positions:
+        if not isinstance(p, dict):
+            continue
         ticker = p.get("symbol") or p.get("ticker") or p.get("instrument_symbol")
         shares = p.get("quantity") or p.get("shares")
         avg = p.get("average_buy_price") or p.get("avg_cost") or p.get("average_price")
-        if ticker and shares is not None:
+        if ticker and shares is not None and float(shares) > 0:
             holdings.append(
                 Holding(ticker=str(ticker).upper(), shares=float(shares),
                         avg_cost=float(avg) if avg is not None else None)

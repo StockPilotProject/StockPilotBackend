@@ -474,11 +474,20 @@ Only read tools (positions/balances) are called. Trade placement is never invoke
 token being capable of it. Consistent with *evaluate, don't advise*.
 
 ### Build phases
-- **Phase A** (no creds needed): OAuth client — Dynamic Client Registration, PKCE authorization
-  URL, callback handler, token exchange, MCP client wiring. Token discarded after fetch.
-- **Phase B** (needs a live Robinhood connect): discover the exact positions tool via
-  `tools/list`, wire `RobinhoodMCPSource.get_holdings()`, plug into the existing
-  connect/sync/merge flow. Stores snapshot as `source = 'broker:robinhood'`.
+- **Phase A** ✅ OAuth client — Dynamic Client Registration, PKCE authorization URL, callback
+  handler, token exchange, MCP client wiring. Token discarded after fetch.
+- **Phase B** ✅ Verified live against a real Robinhood account. Holdings sync end-to-end.
+
+### Verified MCP details (live)
+- DCR accepts a `localhost` redirect URI — no tunnel needed for dev.
+- `get_accounts` returns all accounts (main individual + the new "Agentic" cash account).
+  The agent has **read** access to all; trading is restricted to `agentic_allowed=true` accounts.
+- `get_equity_positions` **requires an `account_number` argument** — we list accounts first,
+  then fetch positions per account and aggregate (summing shares per ticker across accounts).
+- Positions shape: `result.content[0].text` is a JSON string →
+  `{"data":{"positions":[{"symbol","quantity","average_buy_price", …}]}}`.
+- The empty Agentic account returns `positions: []` and is skipped.
+- Snapshot stored as `source = 'broker:robinhood'`; access token never persisted/logged.
 
 ---
 
