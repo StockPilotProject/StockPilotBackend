@@ -4,11 +4,37 @@ AI portfolio evaluation from the analysts you follow. StockChat monitors financi
 
 > **We evaluate, we don't recommend. You decide.** Nothing here is financial advice.
 
+## Vision
+
+StockChat is not a context cache or a fancier aggregator. The goal is a **learning system that closes the loop**: it observes what analysts recommend, records what actually happened, learns from the gap, and uses that to keep users grounded and cautious — never overconfident. See [DESIGN.md](DESIGN.md) for the full North Star and roadmap.
+
 ## Architecture
 
 - **Backend** — FastAPI + LangGraph agent graph. Provider-agnostic LLM (currently Gemini, swappable to Claude/OpenAI via `app/config.py`).
 - **Frontend** — React + Vite + TailwindCSS, with React Router and dark mode.
 - **Auth + DB** — Supabase (Google OAuth + PostgreSQL with Row Level Security).
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  Frontend (React + Vite + Tailwind)                          │
+│  Chat · Dashboard · Analysts · dark/light · Google login      │
+└───────────────┬───────────────────────────┬──────────────────┘
+                │ POST /api/chat             │ direct (RLS-scoped)
+                ▼                            ▼
+┌───────────────────────────────┐   ┌────────────────────────────┐
+│  Backend (FastAPI + LangGraph) │   │  Supabase                  │
+│                                │   │  - Auth (Google OAuth)     │
+│  youtube_agent                 │   │  - Postgres (RLS)          │
+│      ↓                         │   │    profiles, holdings,     │
+│  orchestrator                  │   │    analyst_sources,        │
+│      ↓                         │   │    evaluations             │
+│  market_data_agent  ──► yfinance│   └────────────────────────────┘
+│      ↓                         │
+│  evaluation_agent  ──► LLM      │
+└────────────────┬───────────────┘
+                 ▼
+        Hold / Sell / Buy More + reasoning (per stock)
+```
 
 ### Agent graph
 ```
@@ -19,7 +45,68 @@ youtube_agent → orchestrator → market_data_agent → evaluation_agent
 - **market_data_agent** — fetches live price/PE/52w/news via yfinance, validates tickers
 - **evaluation_agent** — produces Hold/Sell/Buy More + reasoning grounded in market data
 
-See [DESIGN.md](DESIGN.md) for the full product design and roadmap.
+## The Five Knowledge Pillars
+
+The long-term knowledge layer that powers high-confidence, cautious evaluations. Everything joins on **`ticker`** and **`time`** (with **`analyst`** as a secondary entity) — the stock is the spine.
+
+| Pillar | What it holds | Reuse |
+|---|---|---|
+| **1. Strategy Library** | Frameworks top analysts teach (candlestick structures, chart patterns) as reusable lenses | Shared |
+| **2. Fact Ledger** | What we observed — market data, analyst mentions, chat context. Append-only, immutable, timestamped | Shared |
+| **3. Outcome Ledger** | What actually happened — recommendation → realized move → hit/miss → lesson (closes the loop) | Shared |
+| **4. Pattern Observations** | What we recognize now — "doji near 52w high, like strategy P" | Shared |
+| **5. Derived Narrative** | Recency-weighted synthesis of pillars 2–4. Rebuilt from the ledgers, **never from itself** | Shared |
+
+### How they correlate
+```
+                    ┌─────────────┐
+                    │   STOCK X   │  ← join key; everything references it
+                    └──────┬──────┘
+        ┌──────────────────┼──────────────────┐
+        ▼                  ▼                  ▼
+  Fact Ledger        Pattern Obs        Outcome Ledger
+        └──────────────────┼──────────────────┘
+                           ▼
+                  DERIVED NARRATIVE for X   (pre-computed, one doc per stock)
+                           │  overlaid with USER (holdings, followed analysts)
+                           ▼
+                      EVALUATION  → writes a new falsifiable claim back to the ledgers
+```
+
+The **narrative is the compression**: heavy synthesis happens once when new facts land, then serves every user cheaply. **Confidence = convergence of independent evidence**, gated by calibration and sample size. When pillars disagree, we surface the split rather than fake confidence. Full detail in [DESIGN.md](DESIGN.md).
+
+## Database Schema
+
+Supabase Postgres with Row Level Security — every row scoped to its owner via `auth.uid()`. Full DDL in [supabase/schema.sql](supabase/schema.sql).
+
+```
+profiles                          analyst_sources
+─────────────────                 ─────────────────
+id          uuid PK (auth.users)  id           uuid PK
+email       text                  user_id      uuid FK → auth.users
+name        text                  platform     text (youtube|twitter|instagram)
+picture_url text                  handle       text
+created_at  timestamptz           url          text
+last_login_at timestamptz         last_fetched timestamptz
+                                  created_at   timestamptz
+holdings                          unique (user_id, platform, handle)
+─────────────────
+id         uuid PK               evaluations
+user_id    uuid FK → auth.users  ─────────────────
+ticker     text                  id            uuid PK
+shares     numeric               user_id       uuid FK → auth.users
+avg_cost   numeric               ticker        text
+created_at timestamptz           stance        text (Hold|Sell|Buy More)
+unique (user_id, ticker)         signal        text
+                                 reasoning     text
+                                 confidence    text (low|medium|high)
+                                 source        text
+                                 context       text
+                                 youtube_source text
+                                 generated_at  timestamptz
+```
+
+Tables for the five knowledge pillars (fact/outcome ledgers, strategies, pattern observations, stock narratives + pgvector) are planned — see the build order in [DESIGN.md](DESIGN.md).
 
 ## Setup
 
@@ -50,7 +137,9 @@ Google auth provider in Authentication → Providers.
 - [x] Phase 2 — Live market data (yfinance)
 - [x] Phase 3 — YouTube transcript analysis
 - [x] Auth (Google OAuth via Supabase)
-- [ ] Supabase data persistence (portfolio, analysts, evaluations)
+- [x] Per-user persistence (portfolio, analysts, evaluations)
+- [ ] Knowledge layer (five pillars) — build order in DESIGN.md
 - [ ] Phase 4 — Twitter/X
 - [ ] Phase 5 — Instagram
+- [ ] Broker portfolio sync (Robinhood / Fidelity via SnapTrade)
 - [ ] Background analyst monitoring

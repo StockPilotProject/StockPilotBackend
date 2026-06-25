@@ -70,6 +70,83 @@ is deferred until relationship-traversal queries actually demand it — likely f
 
 ---
 
+## Knowledge Correlation & Evaluation Assembly
+
+### How the five pillars correlate
+Everything joins on two universal keys — **`ticker`** and **`time`** — with **`analyst`** as a
+secondary entity. The stock is the spine; all knowledge hangs off it.
+
+```
+                    ┌─────────────┐
+                    │   STOCK X   │  ← join key; everything references it
+                    └──────┬──────┘
+        ┌──────────────────┼──────────────────┐
+        ▼                  ▼                  ▼
+  Fact Ledger        Pattern Obs        Outcome Ledger
+  (facts on X)       (patterns on X)    (past claims on X, resolved)
+        └──────────────────┼──────────────────┘
+                           ▼
+                  DERIVED NARRATIVE for X   ← pre-computed, recency-weighted
+                  (the compression of all the above; one doc per stock)
+                           │
+                  overlaid with USER Y:
+                  holdings, cost basis, analysts Y follows
+                           ▼
+                      EVALUATION  → writes a new falsifiable claim back to the ledgers
+```
+
+The **narrative is the compression**: heavy synthesis happens once when new facts land, then
+serves every user request cheaply. We never re-read the whole ledger at request time.
+
+### Fact sources (Fact Ledger inputs)
+1. User chat context
+2. Scraped analyst content (YouTube now; Twitter/Instagram later)
+3. Market data (yfinance) — price, P/E, earnings
+
+### Assembly recipe (bounded context per evaluation)
+Pull a little from each layer, never everything:
+1. **Stock narrative** (1 doc) — the spine
+2. **Active pattern observations** on the stock
+3. **Relevant strategy lenses** — fetched via pgvector for the active patterns
+4. **Outcome stats** — track record of the analysts the user follows, on similar situations
+5. **User overlay** — holdings, cost basis, followed-analyst filter
+
+→ evaluation LLM → evaluation **+ a falsifiable claim** → claim written back to Fact + Outcome
+ledgers. Every evaluation enriches the system (the flywheel).
+
+### Confidence model
+Confidence is **not** the LLM's vibe — it is computed from how independent layers agree:
+
+| Confidence rises when… | Confidence falls when… |
+|---|---|
+| Multiple independent sources corroborate | Single source, no corroboration |
+| Outcome ledger has enough samples | Sample size below threshold |
+| The analyst is well-calibrated historically | Analyst's past calls were coin-flips |
+| Pattern + fundamentals + analysts agree | Layers contradict each other |
+| Facts are recent / same regime | Evidence is old or regime-shifted |
+
+**High confidence = convergence of independent evidence, gated by calibration and sample size.**
+When layers disagree, surface the split (guardrail #4) rather than faking confidence.
+
+### Staying cheap (retrieval mechanics)
+1. **Pre-computation** — narratives synthesized on write, not read
+2. **Orchestrator narrows by ticker** — only relevant holdings assembled (already built)
+3. **pgvector semantic retrieval** — top-k relevant lenses/facts for the specific question
+4. **Tiered escalation** — start with the narrative; crack open raw ledger only if needed
+
+### Strategy library scope
+Ship **global (shared)** strategies only for now, fed via a doc-upload API. Add a `scope`
+column (`global` vs `user_id`) so per-user strategies become a flag-flip later, not a redesign.
+
+### Build order (smallest loop-closing first)
+1. Evaluations store a **falsifiable claim** (stance + horizon + price-at-eval) — starts collecting ground truth immediately; cannot be backfilled
+2. Fact ledger tables (`facts`, `mentions`) — stop re-scraping
+3. Outcome resolver job — resolves claims at their horizon; the loop closes
+4. Stock narrative + pgvector — the compression layer
+5. Strategy library + pattern observations — the lenses
+
+---
+
 ## Implementation Status (as of 2026-06)
 
 ### Built
