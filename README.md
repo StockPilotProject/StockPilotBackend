@@ -10,33 +10,42 @@ StockChat is not a context cache or a fancier aggregator. The goal is a **learni
 
 ## Architecture
 
-- **Backend** — FastAPI + LangGraph agent graph. Provider-agnostic LLM (currently Gemini, swappable to Claude/OpenAI via `app/config.py`).
-- **Frontend** — React + Vite + TailwindCSS, with React Router and dark mode.
+- **Backend** — FastAPI. An intent **router** classifies each message; evaluations run through a LangGraph agent graph. Provider-agnostic LLM (currently Gemini, swappable to Claude/OpenAI via `app/config.py`). The backend owns **all** data operations.
+- **Frontend** — React + Vite + TailwindCSS, React Router, dark mode. A thin client — calls the backend for everything; Supabase is used only for auth/session.
 - **Auth + DB** — Supabase (Google OAuth + PostgreSQL with Row Level Security).
+- **Broker sync** — official Robinhood Trading MCP (OAuth, ephemeral token — never persisted).
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│  Frontend (React + Vite + Tailwind)                          │
-│  Chat · Dashboard · Analysts · dark/light · Google login      │
-└───────────────┬───────────────────────────┬──────────────────┘
-                │ POST /api/chat             │ direct (RLS-scoped)
-                ▼                            ▼
-┌───────────────────────────────┐   ┌────────────────────────────┐
-│  Backend (FastAPI + LangGraph) │   │  Supabase                  │
-│                                │   │  - Auth (Google OAuth)     │
-│  youtube_agent                 │   │  - Postgres (RLS)          │
-│      ↓                         │   │    profiles, holdings,     │
-│  orchestrator                  │   │    analyst_sources,        │
-│      ↓                         │   │    evaluations             │
-│  market_data_agent  ──► yfinance│   └────────────────────────────┘
-│      ↓                         │
-│  evaluation_agent  ──► LLM      │
-└────────────────┬───────────────┘
-                 ▼
-        Hold / Sell / Buy More + reasoning (per stock)
+┌───────────────────────────────────────────────────────────────┐
+│  Frontend (React + Vite + Tailwind) — thin client             │
+│  Chat · Dashboard · Analysts · Brokers · dark/light · login    │
+└───────────────┬───────────────────────────────────────────────┘
+                │ Bearer token on every call (Supabase session)
+                ▼
+┌───────────────────────────────────────────────┐   ┌──────────────────────┐
+│  Backend (FastAPI)                             │   │  Supabase            │
+│                                                │   │  - Auth (Google)     │
+│  POST /route  ── intent router (LLM) ──┐       │   │  - Postgres (RLS)    │
+│     ├─ chart    → /stock/{t}/candles ──┼─►yfin │   │    profiles,         │
+│     ├─ evaluate → /chat (graph below)  │       │   │    holdings,         │
+│     └─ other                           │       │   │    analyst_sources,  │
+│                                        ▼       │   │    evaluations,      │
+│  Graph: youtube → orchestrator →               │   │    connected_accounts│
+│         market_data → evaluation ──► LLM       │   └──────────────────────┘
+│                                                │
+│  /holdings /analysts /evaluations  (store.py)  │   ┌──────────────────────┐
+│  /broker/* ── Robinhood MCP (OAuth, ephemeral) │──►│ agent.robinhood.com  │
+└────────────────────────────────────────────────┘   └──────────────────────┘
 ```
 
-### Agent graph
+### Intent router (`POST /api/route`)
+One LLM call classifies the message (with conversation history for continuity) and extracts
+entities, so not every request runs the full pipeline:
+- **chart** → fetch OHLC candles (`/stock/{ticker}/candles`) and render a candlestick chart — no further LLM
+- **evaluate** → run the agent graph; `tickers` scopes which holdings to evaluate
+- **other** → guidance
+
+### Evaluation agent graph
 ```
 youtube_agent → orchestrator → market_data_agent → evaluation_agent
 ```
@@ -96,17 +105,24 @@ user_id    uuid FK → auth.users  ───────────────
 ticker     text                  id            uuid PK
 shares     numeric               user_id       uuid FK → auth.users
 avg_cost   numeric               ticker        text
-created_at timestamptz           stance        text (Hold|Sell|Buy More)
-unique (user_id, ticker)         signal        text
-                                 reasoning     text
+source     text (manual|broker:*) stance       text (Hold|Sell|Buy More)
+created_at timestamptz           signal        text
+unique (user_id, ticker, source) reasoning     text
                                  confidence    text (low|medium|high)
-                                 source        text
-                                 context       text
-                                 youtube_source text
-                                 generated_at  timestamptz
+connected_accounts               source        text
+─────────────────                context       text
+id          uuid PK              youtube_source text
+user_id     uuid FK              generated_at  timestamptz
+broker      text
+status      text
+last_synced timestamptz
+unique (user_id, broker)
 ```
 
-Tables for the five knowledge pillars (fact/outcome ledgers, strategies, pattern observations, stock narratives + pgvector) are planned — see the build order in [DESIGN.md](DESIGN.md).
+Migrations in [supabase/migrations/](supabase/migrations/) add `holdings.source` and
+`connected_accounts` (broker sync). Tables for the five knowledge pillars (fact/outcome
+ledgers, strategies, pattern observations, stock narratives + pgvector) are planned — see the
+build order in [DESIGN.md](DESIGN.md).
 
 ## Setup
 
@@ -138,8 +154,12 @@ Google auth provider in Authentication → Providers.
 - [x] Phase 3 — YouTube transcript analysis
 - [x] Auth (Google OAuth via Supabase)
 - [x] Per-user persistence (portfolio, analysts, evaluations)
+- [x] Broker sync — Robinhood (official Trading MCP, OAuth, ephemeral token)
+- [x] Intent router + candlestick charts in chat
 - [ ] Knowledge layer (five pillars) — build order in DESIGN.md
+- [ ] Tool-based orchestrator (LLM selects tools per request)
 - [ ] Phase 4 — Twitter/X
 - [ ] Phase 5 — Instagram
-- [ ] Broker portfolio sync (Robinhood / Fidelity via SnapTrade)
+- [ ] More brokers (Fidelity, Coinbase)
 - [ ] Background analyst monitoring
+- [ ] Session management / history

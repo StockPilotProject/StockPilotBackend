@@ -1,0 +1,46 @@
+import logging
+import yfinance as yf
+from fastapi import APIRouter, Depends, HTTPException
+from app.auth import get_current_user_id
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+_VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
+_VALID_INTERVALS = {"1d", "1wk", "1mo"}
+
+
+@router.get("/stock/{ticker}/candles")
+def get_candles(
+    ticker: str,
+    period: str = "6mo",
+    interval: str = "1d",
+    user_id: str = Depends(get_current_user_id),
+):
+    """OHLC candle data for a ticker, for charting and (later) pattern detection."""
+    if period not in _VALID_PERIODS:
+        period = "6mo"
+    if interval not in _VALID_INTERVALS:
+        interval = "1d"
+
+    try:
+        df = yf.Ticker(ticker).history(period=period, interval=interval)
+    except Exception as e:
+        logger.error("Candle fetch failed for %s: %s", ticker, e)
+        raise HTTPException(status_code=502, detail=f"Market data error: {e}")
+
+    if df is None or df.empty:
+        raise HTTPException(status_code=404, detail=f"No candle data for {ticker.upper()}")
+
+    candles = [
+        {
+            "time": idx.strftime("%Y-%m-%d"),
+            "open": round(float(row["Open"]), 2),
+            "high": round(float(row["High"]), 2),
+            "low": round(float(row["Low"]), 2),
+            "close": round(float(row["Close"]), 2),
+            "volume": int(row["Volume"]) if row["Volume"] == row["Volume"] else 0,
+        }
+        for idx, row in df.iterrows()
+    ]
+    return {"ticker": ticker.upper(), "period": period, "interval": interval, "candles": candles}

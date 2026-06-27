@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect } from "react";
 import EvaluationCard from "./EvaluationCard";
-import { evaluatePortfolio } from "../api";
+import CandlestickChart from "./CandlestickChart";
+import { evaluatePortfolio, routeMessage } from "../api";
+import { fetchCandles } from "../lib/marketApi";
+
+const YT_URL = /https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\S+/i;
 
 function Message({ msg }) {
   if (msg.type === "user") {
@@ -54,7 +58,20 @@ function Message({ msg }) {
     );
   }
 
-  if (msg.type === "thinking") {
+  if (msg.type === "chart") {
+    return (
+      <div className="space-y-2 max-w-[92%] w-full">
+        <p className="text-xs text-gray-400 dark:text-gray-500 pl-1">
+          {msg.ticker} · {msg.period} daily candles
+        </p>
+        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-3">
+          <CandlestickChart candles={msg.candles} />
+        </div>
+      </div>
+    );
+  }
+
+  if (msg.type === "thinking" || msg.type === "thinking-chart") {
     return (
       <div className="flex justify-start">
         <div className="bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 text-sm rounded-2xl rounded-tl-sm px-4 py-2.5 flex items-center gap-2">
@@ -67,7 +84,7 @@ function Message({ msg }) {
               />
             ))}
           </span>
-          <span>Analyzing your portfolio…</span>
+          <span>{msg.type === "thinking-chart" ? "Loading chart…" : "Analyzing your portfolio…"}</span>
         </div>
       </div>
     );
@@ -81,44 +98,98 @@ export default function ChatPanel({ holdings }) {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef(null);
+  // Compact conversation history for the router (continuity across turns).
+  const historyRef = useRef([]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  async function handleSubmit(e) {
-    e.preventDefault();
-    if (!input.trim() || loading) return;
+  function pushHistory(role, text) {
+    historyRef.current = [...historyRef.current, { role, text }].slice(-8);
+  }
 
-    if (holdings.length === 0) {
-      setMessages((prev) => [
-        ...prev,
-        { type: "user", text: input },
-        { type: "error", text: "Please add at least one stock to your portfolio first." },
-      ]);
-      setInput("");
-      return;
-    }
-
-    const userMsg = input.trim();
-    setInput("");
-    setMessages((prev) => [...prev, { type: "user", text: userMsg }, { type: "thinking" }]);
-    setLoading(true);
-
+  async function runEvaluate(userMsg) {
+    setMessages((prev) => [...prev, { type: "thinking" }]);
     try {
-      const { report, invalidTickers, youtubeSource } = await evaluatePortfolio({
-        context: userMsg,
-      });
-
+      const { report, invalidTickers, youtubeSource } = await evaluatePortfolio({ context: userMsg });
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking"),
         { type: "evaluations", evaluations: report.evaluations, invalidTickers, youtubeSource },
       ]);
+      pushHistory("assistant", `(evaluated ${report.evaluations.map((e) => e.ticker).join(", ") || "portfolio"})`);
     } catch {
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking"),
         { type: "error", text: "Could not reach the StockChat server. Make sure the backend is running on port 8000." },
       ]);
+    }
+  }
+
+  async function runChart(ticker, period) {
+    setMessages((prev) => [...prev, { type: "thinking-chart" }]);
+    try {
+      const data = await fetchCandles(ticker, { period });
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-chart"),
+        { type: "chart", ticker: data.ticker, period: data.period, candles: data.candles },
+      ]);
+      pushHistory("assistant", `(showed ${data.ticker} ${data.period} chart)`);
+    } catch {
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-chart"),
+        { type: "error", text: `Couldn't load a chart for ${ticker}.` },
+      ]);
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (!input.trim() || loading) return;
+
+    const userMsg = input.trim();
+    setInput("");
+    setMessages((prev) => [...prev, { type: "user", text: userMsg }]);
+    pushHistory("user", userMsg);
+    setLoading(true);
+
+    try {
+      // YouTube links go straight to the evaluation pipeline (handles transcript).
+      if (YT_URL.test(userMsg)) {
+        if (holdings.length === 0) {
+          setMessages((prev) => [...prev, { type: "error", text: "Add at least one stock to your portfolio first." }]);
+          return;
+        }
+        await runEvaluate(userMsg);
+        return;
+      }
+
+      // Router classifies intent + extracts entities, with conversation continuity.
+      const r = await routeMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
+
+      if (r.intent === "chart") {
+        if (!r.ticker) {
+          setMessages((prev) => [...prev, { type: "error", text: "Which stock? Try e.g. \"NVDA chart\"." }]);
+          return;
+        }
+        await runChart(r.ticker, r.period);
+        return;
+      }
+
+      if (r.intent === "other") {
+        setMessages((prev) => [
+          ...prev,
+          { type: "error", text: "I can chart a stock (\"NVDA chart\") or evaluate your holdings against a context. Try one of those." },
+        ]);
+        return;
+      }
+
+      // evaluate
+      if (holdings.length === 0) {
+        setMessages((prev) => [...prev, { type: "error", text: "Add at least one stock to your portfolio first." }]);
+        return;
+      }
+      await runEvaluate(userMsg);
     } finally {
       setLoading(false);
     }

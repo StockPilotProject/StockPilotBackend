@@ -6,6 +6,8 @@ from app.logger import setup_logging
 from app.api.chat import router as chat_router
 from app.api.broker import router as broker_router
 from app.api.data import router as data_router
+from app.api.market import router as market_router
+from app.api.intent import router as intent_router
 
 setup_logging(level=os.getenv("LOG_LEVEL", "INFO"))
 
@@ -13,6 +15,8 @@ app = FastAPI(title="StockChat", version="0.1.0")
 app.include_router(chat_router, prefix="/api")
 app.include_router(broker_router, prefix="/api")
 app.include_router(data_router, prefix="/api")
+app.include_router(market_router, prefix="/api")
+app.include_router(intent_router, prefix="/api")
 
 
 @app.exception_handler(Exception)

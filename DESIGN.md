@@ -378,6 +378,40 @@ def evaluation_agent(state, llm):
 
 ---
 
+## Backlog (captured 2026-06-26)
+
+### Architectural direction: every feature is a tool; the orchestrator selects tools
+The biggest shift: move from a fixed graph to an **agentic, tool-using orchestrator**. Every
+capability (chart fetch, market data, YouTube transcript, Twitter/Insta scrape, strategy
+lookup, fact retrieval, pattern detection, evaluation) is exposed as a **tool**. The
+orchestrator builds a prompt from the user's message and lets the LLM decide **which tools to
+call to gather the right context** for that specific request — instead of always running the
+full pipeline. The intent router (`/api/route`) is the first step toward this.
+
+1. **Scope evaluation to the stock(s) asked about.** When a user asks about a specific stock,
+   evaluate only that stock — not the entire portfolio every time. The router already extracts
+   the relevant tickers; feed that subset into evaluation so it doesn't re-evaluate everything.
+
+2. **Source-type-aware ingestion.** When scraping YouTube / Twitter / Instagram, classify what
+   kind of content it is (chart/technical setup vs. strategy vs. fundamental fact vs. opinion)
+   and route it to the right pillar — pull chart data, strategies, or facts accordingly, and
+   answer based on that. Don't treat all scraped content the same.
+
+3. **Pillar data sources + freshness.** Build and maintain the sources for the three knowledge
+   pillars:
+   - **Strategy Library** — curated seed + doc-upload API; mostly static, refresh on new docs.
+   - **Fact Ledger** — market data (yfinance), analyst mentions (scraped), news; append-only
+     with per-type freshness (price minutes, fundamentals daily, mentions event-driven).
+   - **Pattern Observations** — computed from Fact Ledger × Strategy Library via deterministic
+     detectors; recompute on new price data.
+   Define ingestion cadence and staleness rules per source.
+
+4. **Session management.** Group all messages from a user's session into one stored session;
+   let users view their **session history** (past conversations) and revisit prior evaluations
+   and charts.
+
+---
+
 ## Planned: Broker Portfolio Sync
 
 Let users connect a brokerage account (Robinhood, Fidelity, etc.) so their portfolio

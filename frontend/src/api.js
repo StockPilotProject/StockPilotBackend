@@ -1,5 +1,9 @@
 import { apiSend } from "./lib/client";
 
+export async function routeMessage({ message, history }) {
+  return apiSend("/route", "POST", { message, history });
+}
+
 export async function evaluatePortfolio({ context }) {
   const data = await apiSend("/chat", "POST", { context });
   return {
