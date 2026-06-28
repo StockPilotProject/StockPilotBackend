@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import List, Optional
@@ -11,9 +12,14 @@ from app import store
 router = APIRouter()
 graph = build_graph(LLM)
 
+_YT_URL = re.compile(r"https?://(?:www\.)?(?:youtube\.com|youtu\.be)\S+")
+
 
 class ChatRequest(BaseModel):
     context: str
+    # Optional: scope the evaluation to these tickers (from the intent router).
+    # When provided, the orchestrator's ticker-selection LLM call is skipped.
+    tickers: Optional[List[str]] = None
 
 
 class ChatResponse(BaseModel):
@@ -34,21 +40,29 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         ],
     )
 
+    # If the router supplied tickers, scope to those (restricted to held tickers).
+    held = {h["ticker"] for h in holdings_rows}
+    preset = [t.upper() for t in (req.tickers or []) if t.upper() in held]
+
+    yt_match = _YT_URL.search(req.context)
+    youtube_source = yt_match.group(0) if yt_match else None
+
     result = await graph.ainvoke({
         "user_id": user_id,
         "portfolio": portfolio,
         "context": req.context,
-        "youtube_source": None,
-        "tickers_of_interest": [],
+        "youtube_source": youtube_source,
+        "tickers_of_interest": preset,
         "market_data": [],
         "evaluations": [],
         "invalid_tickers": [],
         "messages": [],
+        "hops": 0,
     })
 
     report = EvaluationReport(
         user_id=user_id,
-        context=result["context"],
+        context=req.context,
         evaluations=result["evaluations"],
     )
 
@@ -56,12 +70,12 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
     store.save_evaluations(
         user_id,
         result["evaluations"],
-        context=result["context"],
-        youtube_source=result.get("youtube_source"),
+        context=req.context,
+        youtube_source=youtube_source,
     )
 
     return ChatResponse(
         report=report,
         invalid_tickers=result.get("invalid_tickers", []),
-        youtube_source=result.get("youtube_source"),
+        youtube_source=youtube_source,
     )

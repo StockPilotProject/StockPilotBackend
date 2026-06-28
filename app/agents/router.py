@@ -22,7 +22,7 @@ using the conversation so far, and extract entities.
 
 Respond with ONLY valid JSON (no markdown):
 {{
-  "intent": "chart" | "evaluate" | "other",
+  "intent": "chart" | "evaluate" | "answer" | "other",
   "ticker": "<single stock ticker for a chart request, else null>",
   "period": "1mo" | "3mo" | "6mo" | "1y" | "2y" | "5y" | "ytd" | "max",
   "tickers": ["<portfolio tickers relevant to an evaluate request>"]
@@ -35,9 +35,14 @@ Rules:
   "year to date"->"ytd". If no timeframe is given, use "6mo".
 - IMPORTANT continuity: if the latest message lacks a ticker but the recent conversation was about
   a specific stock, infer that ticker (e.g. earlier about NVDA, now "show its 3 month chart" -> NVDA).
-- Asking whether to hold/sell/buy, or giving market context/news => intent "evaluate"; set "tickers"
-  to the portfolio tickers relevant to the message (all of them if it's a general portfolio question).
-- Anything else => intent "other".
+- Asking whether to hold/sell/buy, giving market context/news, OR simply asking about / sharing
+  thoughts on a stock ("what about X", "thoughts on X", "how about X", "tell me about X") =>
+  intent "evaluate"; set "tickers" to the portfolio tickers relevant to the message (all of them
+  if it's a general portfolio question).
+- Informational / explanatory questions that want an explanation rather than a buy/sell/hold call
+  ("summarize this video", "what did the analyst say", "what is a doji", "what's NVDA's P/E",
+  "explain X") => intent "answer".
+- Only greetings or clearly off-topic messages => intent "other".
 
 The user's portfolio tickers: {portfolio}"""
 
@@ -62,12 +67,16 @@ def route(llm: BaseChatModel, message: str, history: list[dict], portfolio_ticke
         logger.error("Router failed, defaulting to evaluate: %s", e)
         return {"intent": "evaluate", "ticker": None, "period": "6mo", "tickers": portfolio_tickers}
 
-    intent = data.get("intent") if data.get("intent") in ("chart", "evaluate", "other") else "evaluate"
+    intent = data.get("intent") if data.get("intent") in ("chart", "evaluate", "answer", "other") else "answer"
     period = data.get("period") if data.get("period") in VALID_PERIODS else "6mo"
     ticker = data.get("ticker") or None
     if ticker:
         ticker = str(ticker).upper().strip()
     tickers = [str(t).upper() for t in (data.get("tickers") or [])]
+
+    # Safety net: if it referenced specific stocks, evaluate them rather than punting to "other".
+    if intent == "other" and tickers:
+        intent = "evaluate"
 
     logger.info("Router | intent=%s ticker=%s period=%s tickers=%s", intent, ticker, period, tickers)
     return {"intent": intent, "ticker": ticker, "period": period, "tickers": tickers}

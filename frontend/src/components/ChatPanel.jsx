@@ -1,10 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import EvaluationCard from "./EvaluationCard";
 import CandlestickChart from "./CandlestickChart";
-import { evaluatePortfolio, routeMessage } from "../api";
+import { evaluatePortfolio, routeMessage, answerMessage } from "../api";
 import { fetchCandles } from "../lib/marketApi";
-
-const YT_URL = /https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be)\S+/i;
 
 function Message({ msg }) {
   if (msg.type === "user") {
@@ -58,6 +56,16 @@ function Message({ msg }) {
     );
   }
 
+  if (msg.type === "assistant") {
+    return (
+      <div className="flex justify-start">
+        <div className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 text-sm rounded-2xl rounded-tl-sm px-4 py-2.5 max-w-[85%] whitespace-pre-wrap">
+          {msg.text}
+        </div>
+      </div>
+    );
+  }
+
   if (msg.type === "chart") {
     return (
       <div className="space-y-2 max-w-[92%] w-full">
@@ -71,7 +79,7 @@ function Message({ msg }) {
     );
   }
 
-  if (msg.type === "thinking" || msg.type === "thinking-chart") {
+  if (msg.type === "thinking" || msg.type === "thinking-chart" || msg.type === "thinking-answer") {
     return (
       <div className="flex justify-start">
         <div className="bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 text-sm rounded-2xl rounded-tl-sm px-4 py-2.5 flex items-center gap-2">
@@ -84,7 +92,10 @@ function Message({ msg }) {
               />
             ))}
           </span>
-          <span>{msg.type === "thinking-chart" ? "Loading chart…" : "Analyzing your portfolio…"}</span>
+          <span>
+            {msg.type === "thinking-chart" ? "Loading chart…" :
+             msg.type === "thinking-answer" ? "Thinking…" : "Analyzing your portfolio…"}
+          </span>
         </div>
       </div>
     );
@@ -109,10 +120,10 @@ export default function ChatPanel({ holdings }) {
     historyRef.current = [...historyRef.current, { role, text }].slice(-8);
   }
 
-  async function runEvaluate(userMsg) {
+  async function runEvaluate(userMsg, tickers) {
     setMessages((prev) => [...prev, { type: "thinking" }]);
     try {
-      const { report, invalidTickers, youtubeSource } = await evaluatePortfolio({ context: userMsg });
+      const { report, invalidTickers, youtubeSource } = await evaluatePortfolio({ context: userMsg, tickers });
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking"),
         { type: "evaluations", evaluations: report.evaluations, invalidTickers, youtubeSource },
@@ -122,6 +133,23 @@ export default function ChatPanel({ holdings }) {
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking"),
         { type: "error", text: "Could not reach the StockChat server. Make sure the backend is running on port 8000." },
+      ]);
+    }
+  }
+
+  async function runAnswer(userMsg) {
+    setMessages((prev) => [...prev, { type: "thinking-answer" }]);
+    try {
+      const answer = await answerMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-answer"),
+        { type: "assistant", text: answer },
+      ]);
+      pushHistory("assistant", answer.slice(0, 200));
+    } catch {
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-answer"),
+        { type: "error", text: "Could not get an answer. Make sure the backend is running." },
       ]);
     }
   }
@@ -154,17 +182,8 @@ export default function ChatPanel({ holdings }) {
     setLoading(true);
 
     try {
-      // YouTube links go straight to the evaluation pipeline (handles transcript).
-      if (YT_URL.test(userMsg)) {
-        if (holdings.length === 0) {
-          setMessages((prev) => [...prev, { type: "error", text: "Add at least one stock to your portfolio first." }]);
-          return;
-        }
-        await runEvaluate(userMsg);
-        return;
-      }
-
-      // Router classifies intent + extracts entities, with conversation continuity.
+      // Router classifies intent + extracts entities (incl. tickers mentioned alongside
+      // a YouTube link), with conversation continuity.
       const r = await routeMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
 
       if (r.intent === "chart") {
@@ -176,20 +195,25 @@ export default function ChatPanel({ holdings }) {
         return;
       }
 
+      if (r.intent === "answer") {
+        await runAnswer(userMsg);
+        return;
+      }
+
       if (r.intent === "other") {
         setMessages((prev) => [
           ...prev,
-          { type: "error", text: "I can chart a stock (\"NVDA chart\") or evaluate your holdings against a context. Try one of those." },
+          { type: "error", text: "I can chart a stock (\"NVDA chart\"), evaluate your holdings, or answer questions about your stocks and analyst videos." },
         ]);
         return;
       }
 
-      // evaluate
+      // evaluate — scope to the router's tickers (only the asked-about stocks)
       if (holdings.length === 0) {
         setMessages((prev) => [...prev, { type: "error", text: "Add at least one stock to your portfolio first." }]);
         return;
       }
-      await runEvaluate(userMsg);
+      await runEvaluate(userMsg, r.tickers);
     } finally {
       setLoading(false);
     }

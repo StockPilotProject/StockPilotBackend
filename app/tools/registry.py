@@ -1,0 +1,132 @@
+"""
+Tool registry for the context-gathering agent. Each tool returns a compact
+text snippet (kept small to control tokens) that becomes part of the context
+bundle the synthesis step reasons over.
+
+Adding a new capability = adding a @tool here and listing it in TOOLS.
+"""
+import logging
+import yfinance as yf
+from langchain_core.tools import tool
+from app.tools.youtube import get_transcript
+
+logger = logging.getLogger(__name__)
+
+_VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y"}
+
+
+@tool
+def get_market_data(ticker: str) -> str:
+    """Live fundamentals for a stock ticker: current price, P/E ratio, 52-week range,
+    and market cap. Use for current valuation and basic fundamentals."""
+    try:
+        info = yf.Ticker(ticker).info
+    except Exception as e:
+        return f"{ticker}: market data error: {e}"
+    price = info.get("currentPrice") or info.get("regularMarketPrice")
+    if not price:
+        return f"{ticker}: no market data (invalid ticker?)"
+    pe = info.get("trailingPE")
+    lo, hi = info.get("fiftyTwoWeekLow"), info.get("fiftyTwoWeekHigh")
+    cap = info.get("marketCap")
+    cap_str = f"${cap/1e9:.1f}B" if cap else "n/a"
+    return (f"{ticker} ({info.get('shortName','')}): price ${price}, "
+            f"P/E {pe if pe else 'n/a'}, 52w ${lo}-${hi}, market cap {cap_str}")
+
+
+@tool
+def get_candles(ticker: str, period: str = "3mo") -> str:
+    """Recent price action / candlestick summary for a ticker over a period
+    (1mo, 3mo, 6mo, 1y). Use for technical or chart analysis: trend, momentum,
+    recent highs/lows. Call this when an analyst discusses chart patterns or levels."""
+    period = period if period in _VALID_PERIODS else "3mo"
+    try:
+        df = yf.Ticker(ticker).history(period=period, interval="1d")
+    except Exception as e:
+        return f"{ticker}: candle error: {e}"
+    if df is None or df.empty:
+        return f"{ticker}: no candle data"
+    closes = df["Close"]
+    first, last = float(closes.iloc[0]), float(closes.iloc[-1])
+    chg = (last - first) / first * 100 if first else 0
+    hi, lo = float(df["High"].max()), float(df["Low"].min())
+    recent = ", ".join(f"{c:.2f}" for c in closes.tail(8))
+    return (f"{ticker} {period} price action: {first:.2f} -> {last:.2f} ({chg:+.1f}%), "
+            f"period high {hi:.2f}, low {lo:.2f}. last 8 closes: {recent}")
+
+
+@tool
+def get_news(ticker: str) -> str:
+    """Recent news headlines for a stock ticker. Use to understand what is currently
+    being reported about the company."""
+    try:
+        items = yf.Ticker(ticker).news[:5]
+    except Exception as e:
+        return f"{ticker}: news error: {e}"
+    heads = []
+    for n in items:
+        c = n.get("content", n)
+        title = c.get("title")
+        prov = (c.get("provider") or {}).get("displayName", "") if isinstance(c.get("provider"), dict) else ""
+        if title:
+            heads.append(f"- {title}" + (f" ({prov})" if prov else ""))
+    return f"{ticker} recent news:\n" + ("\n".join(heads) if heads else "(none)")
+
+
+@tool
+def get_analyst_ratings(ticker: str) -> str:
+    """Wall Street analyst consensus for a stock ticker: overall rating, number of
+    analysts, price targets (mean/high/low), the buy/hold/sell breakdown, and recent
+    rating changes. Use to ground an evaluation in professional analyst opinion."""
+    try:
+        t = yf.Ticker(ticker)
+        info = t.info
+    except Exception as e:
+        return f"{ticker}: ratings error: {e}"
+
+    lines = [f"{ticker} analyst consensus:"]
+    rec = info.get("recommendationKey")
+    n = info.get("numberOfAnalystOpinions")
+    if rec:
+        lines.append(f"- rating: {rec}" + (f" ({n} analysts)" if n else ""))
+    mean, high, low = info.get("targetMeanPrice"), info.get("targetHighPrice"), info.get("targetLowPrice")
+    if mean:
+        lines.append(f"- price target: mean ${mean}, high ${high}, low ${low}")
+
+    try:
+        r = t.recommendations
+        if r is not None and not r.empty:
+            row = r.iloc[0]
+            lines.append(f"- breakdown: strongBuy {int(row['strongBuy'])}, buy {int(row['buy'])}, "
+                         f"hold {int(row['hold'])}, sell {int(row['sell'])}, strongSell {int(row['strongSell'])}")
+    except Exception:
+        pass
+
+    try:
+        ud = t.upgrades_downgrades
+        if ud is not None and not ud.empty:
+            recent = ud.head(3)
+            changes = []
+            for date, row in recent.iterrows():
+                changes.append(f"{str(date)[:10]} {row['Firm']}: {row['ToGrade']} ({row['Action']})")
+            if changes:
+                lines.append("- recent changes: " + "; ".join(changes))
+    except Exception:
+        pass
+
+    return "\n".join(lines) if len(lines) > 1 else f"{ticker}: no analyst ratings available"
+
+
+@tool
+def get_youtube_transcript(url: str) -> str:
+    """Fetch the transcript of a YouTube video (e.g. an analyst's stock video) given its
+    URL, so you can read what the analyst said. After reading, if the analyst discusses
+    chart patterns or price levels, also call get_candles for the relevant tickers."""
+    try:
+        _, text = get_transcript(url)
+        return f"YouTube transcript:\n{text[:8000]}"
+    except Exception as e:
+        return f"transcript error: {e}"
+
+
+TOOLS = [get_market_data, get_candles, get_news, get_analyst_ratings, get_youtube_transcript]

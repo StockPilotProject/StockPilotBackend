@@ -15,3 +15,4 @@ class AgentState(MessagesState):
     market_data: List[MarketData]         # live market data fetched per ticker
     evaluations: List[StockEvaluation]    # accumulated per-stock evaluations
     invalid_tickers: List[str]            # tickers that failed yfinance lookup
+    hops: int                             # tool-calling loop counter (bounded)

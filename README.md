@@ -25,16 +25,17 @@ StockChat is not a context cache or a fancier aggregator. The goal is a **learni
 ┌───────────────────────────────────────────────┐   ┌──────────────────────┐
 │  Backend (FastAPI)                             │   │  Supabase            │
 │                                                │   │  - Auth (Google)     │
-│  POST /route  ── intent router (LLM) ──┐       │   │  - Postgres (RLS)    │
-│     ├─ chart    → /stock/{t}/candles ──┼─►yfin │   │    profiles,         │
-│     ├─ evaluate → /chat (graph below)  │       │   │    holdings,         │
-│     └─ other                           │       │   │    analyst_sources,  │
-│                                        ▼       │   │    evaluations,      │
-│  Graph: youtube → orchestrator →               │   │    connected_accounts│
-│         market_data → evaluation ──► LLM       │   └──────────────────────┘
-│                                                │
-│  /holdings /analysts /evaluations  (store.py)  │   ┌──────────────────────┐
-│  /broker/* ── Robinhood MCP (OAuth, ephemeral) │──►│ agent.robinhood.com  │
+│  POST /route ── intent router (LLM) ──┐        │   │  - Postgres (RLS)    │
+│     ├─ chart    → /stock/{t}/candles ─┼──►yfin │   │    profiles,         │
+│     ├─ evaluate → /chat (agent below) │        │   │    holdings,         │
+│     ├─ answer   → /answer (agent)     │        │   │    analyst_sources,  │
+│     └─ other    → guidance            ▼        │   │    evaluations,      │
+│  Tool-calling agent: context_agent ⇄ tools     │   │    connected_accounts│
+│     → synthesis ──► grounded evaluations       │   └──────────────────────┘
+│  tools: market_data · candles · news ·         │
+│         analyst_ratings · youtube_transcript   │   ┌──────────────────────┐
+│  /holdings /analysts /evaluations (store.py)   │   │ agent.robinhood.com  │
+│  /broker/* ── Robinhood MCP (OAuth, ephemeral) │──►│ (Trading MCP, OAuth) │
 └────────────────────────────────────────────────┘   └──────────────────────┘
 ```
 
@@ -42,17 +43,20 @@ StockChat is not a context cache or a fancier aggregator. The goal is a **learni
 One LLM call classifies the message (with conversation history for continuity) and extracts
 entities, so not every request runs the full pipeline:
 - **chart** → fetch OHLC candles (`/stock/{ticker}/candles`) and render a candlestick chart — no further LLM
-- **evaluate** → run the agent graph; `tickers` scopes which holdings to evaluate
-- **other** → guidance
+- **evaluate** → run the tool-calling agent (`/chat`); `tickers` scopes which holdings to evaluate
+- **answer** → run the answer agent (`/answer`) for informational questions (summarize a video, explain a concept, look up a fact)
+- **other** → brief guidance
 
-### Evaluation agent graph
+### Tool-calling agent (`/chat`)
+Replaces the old fixed graph. A bounded loop dynamically gathers context, then a synthesis step answers:
 ```
-youtube_agent → orchestrator → market_data_agent → evaluation_agent
+context_agent ⇄ tools   (think → call tool → observe, max 4 hops)
+      → synthesis        (grounded evaluation from the gathered context)
 ```
-- **youtube_agent** — pass-through for text; fetches + summarizes transcript when given a YouTube URL
-- **orchestrator** — picks which portfolio tickers are relevant to the context
-- **market_data_agent** — fetches live price/PE/52w/news via yfinance, validates tickers
-- **evaluation_agent** — produces Hold/Sell/Buy More + reasoning grounded in market data
+- **context_agent** — decides which tools to call for the question (e.g. transcript first, then candles if the analyst discusses charts)
+- **tools** — `get_market_data`, `get_candles`, `get_news`, `get_analyst_ratings`, `get_youtube_transcript`
+- **synthesis** — produces Hold/Sell/Buy More + reasoning, citing what it grounded on
+- Adding a capability = adding a `@tool` in `app/tools/registry.py` (the knowledge pillars slot in here later)
 
 ## The Five Knowledge Pillars
 
@@ -156,8 +160,8 @@ Google auth provider in Authentication → Providers.
 - [x] Per-user persistence (portfolio, analysts, evaluations)
 - [x] Broker sync — Robinhood (official Trading MCP, OAuth, ephemeral token)
 - [x] Intent router + candlestick charts in chat
+- [x] Tool-calling agent (LLM selects tools per request) + answer path
 - [ ] Knowledge layer (five pillars) — build order in DESIGN.md
-- [ ] Tool-based orchestrator (LLM selects tools per request)
 - [ ] Phase 4 — Twitter/X
 - [ ] Phase 5 — Instagram
 - [ ] More brokers (Fidelity, Coinbase)

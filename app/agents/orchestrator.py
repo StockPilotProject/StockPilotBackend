@@ -18,6 +18,12 @@ def orchestrator_node(state: AgentState, llm: BaseChatModel) -> dict:
     portfolio = state["portfolio"]
     context = state["context"]
 
+    # If the intent router already scoped the tickers, skip the LLM call.
+    preset = state.get("tickers_of_interest")
+    if preset:
+        logger.info("Orchestrator skipped — tickers preset by router: %s", preset)
+        return {}
+
     logger.info("Orchestrator start | portfolio=%s | context=%.80s...",
                 portfolio.tickers() if portfolio else [], context)
 
