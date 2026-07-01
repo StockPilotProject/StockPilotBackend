@@ -129,6 +129,16 @@ def save_evaluations(user_id: str, evaluations: list, context: str, youtube_sour
     service_client().table("evaluations").insert(rows).execute()
 
 
+def get_strategies_by_names(names: list[str]) -> list[dict]:
+    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+    if not names:
+        return []
+    res = service_client().table("strategies").select(
+        "name, signal, pattern_type, interpretation, stance_hint, reliability"
+    ).in_("name", names).execute()
+    return res.data or []
+
+
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
     res = service_client().table("evaluations").select(
         "ticker, stance, signal, reasoning, confidence, source, youtube_source, generated_at"

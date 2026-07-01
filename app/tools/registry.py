@@ -9,6 +9,8 @@ import logging
 import yfinance as yf
 from langchain_core.tools import tool
 from app.tools.youtube import get_transcript
+from app.config import LLM
+from app.tools.candle_patterns import identify_patterns
 
 logger = logging.getLogger(__name__)
 
@@ -129,4 +131,20 @@ def get_youtube_transcript(url: str) -> str:
         return f"transcript error: {e}"
 
 
-TOOLS = [get_market_data, get_candles, get_news, get_analyst_ratings, get_youtube_transcript]
+@tool
+def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
+    """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
+    patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
+    dates, signal direction, and stored interpretation from the strategy library.
+    Call this for EVERY evaluate request — it is a required part of the context bundle."""
+    return identify_patterns(LLM, ticker, period)
+
+
+TOOLS = [
+    get_market_data,
+    get_candles,
+    get_news,
+    get_analyst_ratings,
+    get_youtube_transcript,
+    identify_candle_patterns,
+]
