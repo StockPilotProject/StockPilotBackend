@@ -6,7 +6,7 @@ const PLATFORMS = [
   {
     key: "youtube",
     label: "YouTube",
-    placeholder: "https://youtube.com/@channelname",
+    placeholder: "@channelname or full YouTube URL",
     color: "text-red-500",
     icon: (
       <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">

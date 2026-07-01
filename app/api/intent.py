@@ -41,5 +41,13 @@ def route_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)
 
 @router.post("/answer", response_model=AnswerResponse)
 def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
+    import logging as _logging
+    _log = _logging.getLogger("app.api.intent")
+    _log.info("answer endpoint | user=%s message=%s", user_id[:8], req.message[:80])
     history = [h.model_dump() for h in req.history]
-    return AnswerResponse(answer=run_answer(LLM, req.message, history, user_id=user_id))
+    try:
+        answer = run_answer(LLM, req.message, history, user_id=user_id)
+    except Exception as e:
+        _log.error("answer endpoint | run_answer raised: %s", e, exc_info=True)
+        raise
+    return AnswerResponse(answer=answer)

@@ -45,9 +45,32 @@ def list_analysts(user_id: str = Depends(get_current_user_id)):
     return {"analysts": store.get_analysts(user_id)}
 
 
+def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
+    """
+    Given whatever the user typed (URL or handle), return (display_handle, channel_url).
+    For YouTube: extracts @handle from a full URL so we store the clean name.
+    """
+    import re
+    raw = raw.strip()
+    if platform == "youtube":
+        m = re.search(r"youtube\.com/@([A-Za-z0-9_.-]+)", raw)
+        if m:
+            return m.group(1), raw          # "SRxTrades", full URL
+        m = re.search(r"youtube\.com/(?:channel|user)/([A-Za-z0-9_-]+)", raw)
+        if m:
+            return m.group(1), raw
+        # Already a plain handle like "@SRxTrades" or "SRxTrades"
+        handle = raw.lstrip("@")
+        url = f"https://www.youtube.com/@{handle}"
+        return handle, url
+    # Twitter / Instagram — strip leading @
+    return raw.lstrip("@"), raw
+
+
 @router.post("/analysts")
 def add_analyst(body: AnalystIn, user_id: str = Depends(get_current_user_id)):
-    saved = store.add_analyst(user_id, body.platform, body.handle.strip(), body.url)
+    handle, url = _parse_handle(body.platform, body.handle)
+    saved = store.add_analyst(user_id, body.platform, handle, url)
     return {"analyst": saved}
 
 

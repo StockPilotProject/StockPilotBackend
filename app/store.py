@@ -208,6 +208,23 @@ def update_analyst_last_fetched(analyst_id: str) -> None:
     ).eq("id", analyst_id).execute()
 
 
+def get_analyst_strategies(user_id: str, limit: int = 20) -> list[dict]:
+    """Fetch strategies ingested from this user's followed analysts (non-built-in rows)."""
+    res = service_client().table("strategies").select(
+        "name, description, signal, stance_hint, source_url, "
+        "analyst_sources(handle)"
+    ).eq("user_id", user_id).not_.is_("analyst_id", "null").order(
+        "created_at", desc=True
+    ).limit(limit).execute()
+    rows = []
+    for r in (res.data or []):
+        rows.append({
+            **r,
+            "analyst_handle": (r.get("analyst_sources") or {}).get("handle", "unknown"),
+        })
+    return rows
+
+
 def get_all_analyst_facts(user_id: str, limit: int = 30) -> list[dict]:
     """Fetch recent analyst claims across all tickers for a user — used when no ticker is specified."""
     res = service_client().table("fact_ledger").select(

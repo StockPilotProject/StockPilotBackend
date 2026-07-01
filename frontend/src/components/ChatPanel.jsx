@@ -140,7 +140,8 @@ export default function ChatPanel({ holdings }) {
   async function runAnswer(userMsg) {
     setMessages((prev) => [...prev, { type: "thinking-answer" }]);
     try {
-      const answer = await answerMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
+      const raw = await answerMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
+      const answer = raw?.trim() || "I wasn't able to find a clear answer. Try syncing your analysts or rephrasing the question.";
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking-answer"),
         { type: "assistant", text: answer },

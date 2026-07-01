@@ -32,7 +32,13 @@ YouTube transcripts, and ingested analyst claims (get_analyst_facts). Guidance:
 
 
 def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: str = "") -> str:
-    tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
+    logger.info("run_answer | user=%s message=%s", user_id[:8] if user_id else "anon", message[:80])
+    try:
+        tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
+    except Exception as e:
+        logger.error("run_answer | tool build failed: %s", e)
+        raise
+    logger.info("run_answer | tools=%s", [t.name for t in tools])
     llm_with_tools = llm.bind_tools(tools)
     tool_map = {t.name: t for t in tools}
 
@@ -42,11 +48,22 @@ def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: s
         msgs.append(AIMessage(content=text) if role == "assistant" else HumanMessage(content=text))
     msgs.append(HumanMessage(content=message))
 
-    for _ in range(MAX_HOPS):
+    for hop in range(MAX_HOPS):
         resp = llm_with_tools.invoke(msgs)
         msgs.append(resp)
-        if not getattr(resp, "tool_calls", None):
-            return resp.content
+        tool_calls = getattr(resp, "tool_calls", None)
+        logger.info("run_answer | hop=%d tool_calls=%s content_preview=%s",
+                    hop, [tc["name"] for tc in tool_calls] if tool_calls else [],
+                    str(resp.content)[:120])
+        if not tool_calls:
+            content = (resp.content or "").strip()
+            if content:
+                return content
+            # LLM returned empty — force it to summarize what the tools returned
+            forced = llm.invoke(msgs + [HumanMessage(
+                content="You retrieved data from the tools above. Summarize it clearly for the user. Do not return an empty response."
+            )])
+            return (forced.content or "").strip() or "I retrieved some data but couldn't produce a summary. Try asking a more specific question."
         for tc in resp.tool_calls:
             tool = tool_map.get(tc["name"])
             try:
@@ -57,4 +74,4 @@ def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: s
 
     # Hop budget exhausted — force a final answer from what we have.
     final = llm.invoke(msgs + [HumanMessage(content="Answer now based on what you've gathered.")])
-    return final.content
+    return (final.content or "").strip() or "I gathered some context but couldn't produce a clear answer. Try rephrasing your question."
