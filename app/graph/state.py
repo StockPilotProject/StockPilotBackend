@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Any, List, Optional
 from langgraph.graph import MessagesState
 from app.models.portfolio import Portfolio
 from app.models.evaluation import StockEvaluation
@@ -16,3 +16,4 @@ class AgentState(MessagesState):
     evaluations: List[StockEvaluation]    # accumulated per-stock evaluations
     invalid_tickers: List[str]            # tickers that failed yfinance lookup
     hops: int                             # tool-calling loop counter (bounded)
+    _tools: Optional[List[Any]]           # user-scoped tool list (set by context_agent)

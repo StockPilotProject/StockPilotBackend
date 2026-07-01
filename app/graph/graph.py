@@ -18,7 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.graph.state import AgentState
-from app.tools.registry import TOOLS
+from app.tools.registry import TOOLS, make_analyst_facts_tool
 from app.agents.synthesis import synthesis_node
 
 MAX_HOPS = 4
@@ -29,8 +29,8 @@ calling tools so another step can evaluate the user's stocks. You do NOT answer 
 REQUIRED for EVERY focus stock — call ALL of these:
   1. get_market_data          — current price, P/E, 52-week range, market cap
   2. get_analyst_ratings      — Wall Street consensus, price targets, recent upgrades/downgrades
-  3. identify_candle_patterns — detects candlestick patterns (Hammer, Engulfing, Morning Star, etc.)
-                                 from the last 30 daily candles and looks up their interpretations
+  3. identify_candle_patterns — detects candlestick patterns from the last 30 daily candles
+  4. get_analyst_facts        — claims made by the user's followed analysts about this ticker
 
 Then add context when relevant:
 - If the user references a YouTube video, call get_youtube_transcript. If the analyst discusses
@@ -44,9 +44,12 @@ Focus stocks for this question: {tickers}. (Full portfolio: {portfolio}.)"""
 
 
 def build_graph(llm: BaseChatModel):
-    llm_with_tools = llm.bind_tools(TOOLS)
-
     def context_agent(state: AgentState) -> dict:
+        # Build user-scoped tool list (analyst_facts needs user_id)
+        user_id = state.get("user_id", "")
+        tools = TOOLS + [make_analyst_facts_tool(user_id)]
+        llm_with_tools = llm.bind_tools(tools)
+
         msgs = state.get("messages") or []
         seed = []
         if not msgs:
@@ -63,7 +66,7 @@ def build_graph(llm: BaseChatModel):
             return {}  # force exit → synthesis
 
         resp = llm_with_tools.invoke(msgs)
-        return {"messages": seed + [resp], "hops": hops + 1}
+        return {"messages": seed + [resp], "hops": hops + 1, "_tools": tools}
 
     def route_after_agent(state: AgentState) -> str:
         last = state["messages"][-1]
@@ -71,9 +74,13 @@ def build_graph(llm: BaseChatModel):
             return "tools"
         return "synthesis"
 
+    def make_tool_node(state: AgentState):
+        tools = state.get("_tools") or TOOLS
+        return ToolNode(tools).invoke(state)
+
     graph = StateGraph(AgentState)
     graph.add_node("context_agent", context_agent)
-    graph.add_node("tools", ToolNode(TOOLS))
+    graph.add_node("tools", make_tool_node)
     graph.add_node("synthesis", partial(synthesis_node, llm=llm))
 
     graph.set_entry_point("context_agent")

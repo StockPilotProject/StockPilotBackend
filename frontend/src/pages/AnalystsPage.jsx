@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../context/AuthContext";
 import * as db from "../lib/db";
 
@@ -38,28 +38,81 @@ const PLATFORMS = [
   },
 ];
 
-function AnalystCard({ analyst, onRemove }) {
+function AnalystCard({ analyst, onRemove, onSync }) {
   const platform = PLATFORMS.find((p) => p.key === analyst.platform);
+  const [syncing, setSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState(null);
+
+  async function handleSync() {
+    setSyncing(true);
+    setSyncResult(null);
+    try {
+      const result = await db.syncAnalyst(analyst.id);
+      setSyncResult(result);
+      if (onSync) onSync();
+    } catch (e) {
+      setSyncResult({ errors: [e.message || "Sync failed"] });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const lastFetched = analyst.last_fetched
+    ? new Date(analyst.last_fetched).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    : null;
+
   return (
-    <div className="flex items-center justify-between bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl px-4 py-3">
-      <div className="flex items-center gap-3">
-        <span className={platform?.color}>{platform?.icon}</span>
-        <div>
-          <p className="text-sm font-medium text-gray-900 dark:text-white">{analyst.handle}</p>
-          <p className="text-xs text-gray-400 dark:text-gray-500 capitalize">{analyst.platform}</p>
+    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl px-4 py-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <span className={platform?.color}>{platform?.icon}</span>
+          <div>
+            <p className="text-sm font-medium text-gray-900 dark:text-white">{analyst.handle}</p>
+            <p className="text-xs text-gray-400 dark:text-gray-500 capitalize">
+              {analyst.platform}
+              {lastFetched && <span className="ml-2">· Last synced {lastFetched}</span>}
+              {!lastFetched && <span className="ml-2">· Never synced</span>}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          {analyst.platform === "youtube" && (
+            <button
+              onClick={handleSync}
+              disabled={syncing}
+              className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-40 transition-colors"
+            >
+              {syncing ? (
+                <span className="w-3 h-3 border border-current border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              )}
+              {syncing ? "Syncing…" : "Sync now"}
+            </button>
+          )}
+          <button
+            onClick={() => onRemove(analyst.id)}
+            className="text-gray-300 dark:text-gray-600 hover:text-red-400 transition-colors text-lg leading-none"
+          >
+            ×
+          </button>
         </div>
       </div>
-      <div className="flex items-center gap-2">
-        <span className="text-xs bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full">
-          Monitoring soon
-        </span>
-        <button
-          onClick={() => onRemove(analyst.id)}
-          className="text-gray-300 dark:text-gray-600 hover:text-red-400 transition-colors text-lg leading-none"
-        >
-          ×
-        </button>
-      </div>
+
+      {syncResult && (
+        <div className={`text-xs px-3 py-2 rounded-lg ${
+          syncResult.errors?.length
+            ? "bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400"
+            : "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400"
+        }`}>
+          {syncResult.errors?.length
+            ? syncResult.errors.join(", ")
+            : `Synced: ${syncResult.videos_processed} video(s) · ${syncResult.facts_saved} fact(s) · ${syncResult.strategies_saved} strategy/ies`
+          }
+        </div>
+      )}
     </div>
   );
 }
@@ -70,13 +123,31 @@ export default function AnalystsPage() {
   const [platform, setPlatform] = useState("youtube");
   const [handle, setHandle] = useState("");
   const [saving, setSaving] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncAllResult, setSyncAllResult] = useState(null);
 
-  useEffect(() => {
+  const loadAnalysts = useCallback(() => {
     if (!user) return;
     db.fetchAnalysts()
       .then(setAnalysts)
       .catch((e) => console.error("[analysts] load failed", e));
   }, [user]);
+
+  useEffect(() => { loadAnalysts(); }, [loadAnalysts]);
+
+  async function syncAll() {
+    setSyncingAll(true);
+    setSyncAllResult(null);
+    try {
+      const res = await db.syncAllAnalysts();
+      setSyncAllResult(res);
+      loadAnalysts();
+    } catch (e) {
+      setSyncAllResult({ error: e.message });
+    } finally {
+      setSyncingAll(false);
+    }
+  }
 
   async function addAnalyst(e) {
     e.preventDefault();
@@ -109,23 +180,43 @@ export default function AnalystsPage() {
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-gray-50 dark:bg-gray-950">
-      <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Analysts</h1>
-      <p className="text-sm text-gray-400 dark:text-gray-500 mb-6">
-        Add the analysts you follow. StockChat will monitor their content and evaluate your portfolio against their insights.
-      </p>
-
-      {/* Coming soon banner */}
-      <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-2xl px-5 py-4 mb-6 flex items-start gap-3">
-        <svg className="w-5 h-5 text-blue-500 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
+      <div className="flex items-start justify-between mb-1">
         <div>
-          <p className="text-sm font-medium text-blue-700 dark:text-blue-300">Background monitoring coming soon</p>
-          <p className="text-xs text-blue-500 dark:text-blue-400 mt-0.5">
-            You can add your analysts now. Once monitoring is live, StockChat will automatically pull their latest content and evaluate your portfolio against it daily.
+          <h1 className="text-xl font-bold text-gray-900 dark:text-white">Analysts</h1>
+          <p className="text-sm text-gray-400 dark:text-gray-500 mt-1">
+            StockChat monitors their YouTube channels daily and extracts facts + strategies into your knowledge base.
           </p>
         </div>
+        {analysts.some((a) => a.platform === "youtube") && (
+          <button
+            onClick={syncAll}
+            disabled={syncingAll}
+            className="flex items-center gap-2 text-sm font-medium px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white transition-colors"
+          >
+            {syncingAll ? (
+              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            )}
+            {syncingAll ? "Syncing all…" : "Sync all"}
+          </button>
+        )}
       </div>
+
+      {syncAllResult && !syncingAll && (
+        <div className="mt-3 mb-4 text-xs px-4 py-2.5 rounded-xl bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400">
+          {syncAllResult.error
+            ? syncAllResult.error
+            : `Synced ${syncAllResult.synced} analyst(s) — `
+              + syncAllResult.results?.map((r) =>
+                  `${r.handle}: ${r.videos_processed} video(s), ${r.facts_saved} fact(s)`
+                ).join(" · ")
+          }
+        </div>
+      )}
+
 
       {/* Add form */}
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 mb-6">
@@ -180,7 +271,7 @@ export default function AnalystsPage() {
             </div>
             <div className="space-y-2">
               {items.map((a) => (
-                <AnalystCard key={a.id} analyst={a} onRemove={removeAnalyst} />
+                <AnalystCard key={a.id} analyst={a} onRemove={removeAnalyst} onSync={loadAnalysts} />
               ))}
             </div>
           </div>

@@ -129,6 +129,96 @@ def save_evaluations(user_id: str, evaluations: list, context: str, youtube_sour
     service_client().table("evaluations").insert(rows).execute()
 
 
+# ---------------- Ingestion / fact ledger ----------------
+
+def get_analysts_for_sync(user_id: str) -> list[dict]:
+    """Return YouTube analysts for a user with their last_fetched timestamp."""
+    res = service_client().table("analyst_sources").select(
+        "id, handle, url, platform, last_fetched"
+    ).eq("user_id", user_id).eq("platform", "youtube").execute()
+    return res.data or []
+
+
+def is_video_ingested(analyst_id: str, video_id: str) -> bool:
+    res = service_client().table("ingested_videos").select("id").eq(
+        "analyst_id", analyst_id
+    ).eq("video_id", video_id).limit(1).execute()
+    return bool(res.data)
+
+
+def mark_video_ingested(analyst_id: str, video: dict) -> None:
+    service_client().table("ingested_videos").insert({
+        "analyst_id": analyst_id,
+        "video_id": video["video_id"],
+        "video_url": video["video_url"],
+        "video_title": video.get("title", ""),
+        "published_at": video["published_at"].isoformat() if video.get("published_at") else None,
+    }).execute()
+
+
+def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) -> int:
+    """Insert fact_ledger rows. Returns count inserted."""
+    if not facts:
+        return 0
+    rows = []
+    for f in facts:
+        ticker = (f.get("ticker") or "").upper().strip()
+        if not ticker or not f.get("claim"):
+            continue
+        rows.append({
+            "user_id": user_id,
+            "analyst_id": analyst_id,
+            "ticker": ticker,
+            "claim": f["claim"],
+            "claim_type": f.get("claim_type", "neutral"),
+            "source_url": video["video_url"],
+            "video_title": video.get("title", ""),
+            "published_at": video["published_at"].isoformat() if video.get("published_at") else None,
+        })
+    if not rows:
+        return 0
+    # upsert to skip duplicates (unique constraint on analyst_id, source_url, ticker)
+    service_client().table("fact_ledger").upsert(
+        rows, on_conflict="analyst_id,source_url,ticker"
+    ).execute()
+    return len(rows)
+
+
+def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
+    """Upsert an analyst-sourced strategy into the strategies table."""
+    service_client().table("strategies").upsert({
+        "name": strategy["name"],
+        "category": "single",  # analyst strategies default to single; can be overridden
+        "candle_count": 1,
+        "signal": strategy.get("signal", "neutral"),
+        "pattern_type": strategy.get("pattern_type", "reversal"),
+        "description": strategy.get("description", ""),
+        "interpretation": strategy.get("description", ""),
+        "stance_hint": strategy.get("stance_hint", "watch"),
+        "reliability": strategy.get("reliability", "medium"),
+        "analyst_id": analyst_id,
+        "source_url": video["video_url"],
+        "user_id": user_id,
+    }, on_conflict="name").execute()
+
+
+def update_analyst_last_fetched(analyst_id: str) -> None:
+    service_client().table("analyst_sources").update(
+        {"last_fetched": _now()}
+    ).eq("id", analyst_id).execute()
+
+
+def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
+    """Fetch recent analyst claims about a specific ticker for use in evaluations."""
+    res = service_client().table("fact_ledger").select(
+        "ticker, claim, claim_type, source_url, video_title, published_at, "
+        "analyst_sources(handle, platform)"
+    ).eq("user_id", user_id).eq("ticker", ticker.upper()).order(
+        "published_at", desc=True
+    ).limit(limit).execute()
+    return res.data or []
+
+
 def get_strategies_by_names(names: list[str]) -> list[dict]:
     """Fetch strategy rows for the given pattern names (shared knowledge table)."""
     if not names:

@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -8,15 +9,26 @@ from app.api.broker import router as broker_router
 from app.api.data import router as data_router
 from app.api.market import router as market_router
 from app.api.intent import router as intent_router
+from app.api.sync import router as sync_router
+from app.services import scheduler
 
 setup_logging(level=os.getenv("LOG_LEVEL", "INFO"))
 
-app = FastAPI(title="StockChat", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    scheduler.start()
+    yield
+    scheduler.stop()
+
+
+app = FastAPI(title="StockChat", version="0.1.0", lifespan=lifespan)
 app.include_router(chat_router, prefix="/api")
 app.include_router(broker_router, prefix="/api")
 app.include_router(data_router, prefix="/api")
 app.include_router(market_router, prefix="/api")
 app.include_router(intent_router, prefix="/api")
+app.include_router(sync_router, prefix="/api")
 
 
 @app.exception_handler(Exception)

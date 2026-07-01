@@ -32,6 +32,19 @@ export async function removeAnalyst(id) {
   await apiSend(`/analysts/${encodeURIComponent(id)}`, "DELETE");
 }
 
+// ---------------- Sync ----------------
+export async function syncAllAnalysts() {
+  return apiSend("/sync/analysts", "POST");
+}
+
+export async function syncAnalyst(analystId) {
+  return apiSend(`/sync/analysts/${encodeURIComponent(analystId)}`, "POST");
+}
+
+export async function getSyncStatus(analystId) {
+  return apiGet(`/sync/analysts/${encodeURIComponent(analystId)}`);
+}
+
 // ---------------- Evaluations ----------------
 export async function fetchRecentEvaluations(limit = 20) {
   const { evaluations } = await apiGet(`/evaluations?limit=${limit}`);

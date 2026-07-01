@@ -140,6 +140,32 @@ def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
     return identify_patterns(LLM, ticker, period)
 
 
+def make_analyst_facts_tool(user_id: str):
+    """Returns a get_analyst_facts tool bound to a specific user_id."""
+    from app import store as _store
+
+    @tool
+    def get_analyst_facts(ticker: str) -> str:
+        """Fetch claims that followed analysts have made about this ticker from their
+        YouTube videos. Returns what specific analysts said, when, and their stance.
+        Call this for every evaluate request to include analyst-sourced intelligence."""
+        facts = _store.get_analyst_facts(user_id, ticker)
+        if not facts:
+            return f"{ticker}: no analyst claims ingested yet for this stock."
+        lines = [f"{ticker} — analyst claims from monitored channels:"]
+        for f in facts:
+            analyst = (f.get("analyst_sources") or {})
+            handle = analyst.get("handle", "unknown")
+            pub = (f.get("published_at") or "")[:10]
+            lines.append(
+                f"- [{f['claim_type'].upper()}] {handle} ({pub}): {f['claim']}"
+                + (f" | {f['video_title']}" if f.get("video_title") else "")
+            )
+        return "\n".join(lines)
+
+    return get_analyst_facts
+
+
 TOOLS = [
     get_market_data,
     get_candles,
@@ -148,3 +174,4 @@ TOOLS = [
     get_youtube_transcript,
     identify_candle_patterns,
 ]
+# get_analyst_facts is user-scoped; injected per-request in graph.py via make_analyst_facts_tool()
