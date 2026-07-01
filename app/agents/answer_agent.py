@@ -19,16 +19,19 @@ MAX_HOPS = 4
 ANSWER_SYSTEM = """You are StockChat's assistant. Answer the user's stock-related question
 clearly and concisely.
 
-You can call tools to gather data: market data, news, analyst ratings, price action,
-YouTube transcripts, and ingested analyst claims (get_analyst_facts). Guidance:
-- If the user asks about what a specific analyst said (e.g. "what did SRxTrades say about NVDA",
-  "summarize my analyst"), call get_analyst_facts with the relevant ticker(s) to retrieve
-  their ingested claims from the knowledge base. Do NOT ask for a YouTube URL — the data
-  is already stored.
-- If the user refers to "the above video", "this video", or a YouTube URL from earlier in
-  the conversation, call get_youtube_transcript on that URL.
-- Use tools only when they help; for general concept questions, answer directly.
-- Be factual and concise. If you lack grounding for a claim, say so. Not financial advice."""
+CRITICAL RULE: If the user mentions an analyst by name (e.g. "SRxTrades", "my analyst",
+"the analyst I follow"), you MUST call get_all_analyst_facts FIRST. This tool retrieves
+everything already ingested from that analyst — stock claims AND strategies. Do NOT ask
+the user for a YouTube URL. Do NOT say you need a link. The data is already in the
+knowledge base. Call the tool and summarize what it returns.
+
+Other guidance:
+- If the user provides an explicit YouTube URL or says "this video" / "the above video",
+  call get_youtube_transcript on that URL.
+- For stock-specific questions about a named ticker, call get_analyst_facts(ticker).
+- Use get_market_data, get_news, get_analyst_ratings for live market questions.
+- For general concept questions (what is a doji?), answer directly without tools.
+- Be factual and concise. Not financial advice."""
 
 
 def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: str = "") -> str:
