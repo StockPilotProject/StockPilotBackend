@@ -42,4 +42,4 @@ def route_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)
 @router.post("/answer", response_model=AnswerResponse)
 def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
     history = [h.model_dump() for h in req.history]
-    return AnswerResponse(answer=run_answer(LLM, req.message, history))
+    return AnswerResponse(answer=run_answer(LLM, req.message, history, user_id=user_id))

@@ -166,6 +166,32 @@ def make_analyst_facts_tool(user_id: str):
     return get_analyst_facts
 
 
+def make_all_analyst_facts_tool(user_id: str):
+    """Returns a get_all_analyst_facts tool for when no specific ticker is mentioned."""
+    from app import store as _store
+
+    @tool
+    def get_all_analyst_facts() -> str:
+        """Fetch all recent claims from the user's followed analysts across all tickers.
+        Use this when the user asks what an analyst said without naming a specific stock,
+        e.g. 'summarize what SRxTrades said' or 'what has my analyst been saying'."""
+        facts = _store.get_all_analyst_facts(user_id)
+        if not facts:
+            return "No analyst claims have been ingested yet. Try syncing your analysts first."
+        lines = ["Recent claims from your followed analysts:"]
+        for f in facts:
+            analyst = (f.get("analyst_sources") or {})
+            handle = analyst.get("handle", "unknown")
+            pub = (f.get("published_at") or "")[:10]
+            lines.append(
+                f"- [{handle}] [{f['claim_type'].upper()}] {f['ticker']} ({pub}): {f['claim']}"
+                + (f" | {f['video_title']}" if f.get("video_title") else "")
+            )
+        return "\n".join(lines)
+
+    return get_all_analyst_facts
+
+
 TOOLS = [
     get_market_data,
     get_candles,

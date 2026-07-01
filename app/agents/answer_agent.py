@@ -10,27 +10,31 @@ URL mentioned in an earlier message.
 import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
-from app.tools.registry import TOOLS
+from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool
 
 logger = logging.getLogger(__name__)
 
-_TOOL_MAP = {t.name: t for t in TOOLS}
 MAX_HOPS = 4
 
 ANSWER_SYSTEM = """You are StockChat's assistant. Answer the user's stock-related question
 clearly and concisely.
 
-You can call tools to gather data: market data, news, analyst ratings, price action, and
-YouTube transcripts. Guidance:
-- If the user refers to "the above video", "this video", or a link from earlier in the
-  conversation, find the YouTube URL in the conversation and call get_youtube_transcript,
-  then answer from the transcript.
+You can call tools to gather data: market data, news, analyst ratings, price action,
+YouTube transcripts, and ingested analyst claims (get_analyst_facts). Guidance:
+- If the user asks about what a specific analyst said (e.g. "what did SRxTrades say about NVDA",
+  "summarize my analyst"), call get_analyst_facts with the relevant ticker(s) to retrieve
+  their ingested claims from the knowledge base. Do NOT ask for a YouTube URL — the data
+  is already stored.
+- If the user refers to "the above video", "this video", or a YouTube URL from earlier in
+  the conversation, call get_youtube_transcript on that URL.
 - Use tools only when they help; for general concept questions, answer directly.
 - Be factual and concise. If you lack grounding for a claim, say so. Not financial advice."""
 
 
-def run_answer(llm: BaseChatModel, message: str, history: list[dict]) -> str:
-    llm_with_tools = llm.bind_tools(TOOLS)
+def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: str = "") -> str:
+    tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
+    llm_with_tools = llm.bind_tools(tools)
+    tool_map = {t.name: t for t in tools}
 
     msgs = [SystemMessage(content=ANSWER_SYSTEM)]
     for h in history[-8:]:
@@ -44,7 +48,7 @@ def run_answer(llm: BaseChatModel, message: str, history: list[dict]) -> str:
         if not getattr(resp, "tool_calls", None):
             return resp.content
         for tc in resp.tool_calls:
-            tool = _TOOL_MAP.get(tc["name"])
+            tool = tool_map.get(tc["name"])
             try:
                 out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
             except Exception as e:

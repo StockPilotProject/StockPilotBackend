@@ -208,6 +208,17 @@ def update_analyst_last_fetched(analyst_id: str) -> None:
     ).eq("id", analyst_id).execute()
 
 
+def get_all_analyst_facts(user_id: str, limit: int = 30) -> list[dict]:
+    """Fetch recent analyst claims across all tickers for a user — used when no ticker is specified."""
+    res = service_client().table("fact_ledger").select(
+        "ticker, claim, claim_type, source_url, video_title, published_at, "
+        "analyst_sources(handle, platform)"
+    ).eq("user_id", user_id).order(
+        "published_at", desc=True
+    ).limit(limit).execute()
+    return res.data or []
+
+
 def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
     """Fetch recent analyst claims about a specific ticker for use in evaluations."""
     res = service_client().table("fact_ledger").select(
