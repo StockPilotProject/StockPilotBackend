@@ -40,7 +40,7 @@ Then add context when relevant:
 Gather data for EACH focus stock. Only stop once you have all three required tools called for every
 focus stock (plus any relevant transcript/candles/news).
 
-Focus stocks for this question: {tickers}. (Full portfolio: {portfolio}.)
+Focus stocks for this question: {tickers}. (Full portfolio: {portfolio}.)"""
 
 
 def build_graph(llm: BaseChatModel):
