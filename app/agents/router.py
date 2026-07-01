@@ -37,8 +37,10 @@ Rules:
   a specific stock, infer that ticker (e.g. earlier about NVDA, now "show its 3 month chart" -> NVDA).
 - Asking whether to hold/sell/buy, giving market context/news, OR simply asking about / sharing
   thoughts on a stock ("what about X", "thoughts on X", "how about X", "tell me about X") =>
-  intent "evaluate"; set "tickers" to the portfolio tickers relevant to the message (all of them
-  if it's a general portfolio question).
+  intent "evaluate". Set "tickers" to ONLY the specific stocks the user names or clearly refers to
+  (resolve company names to tickers). Do NOT add tickers the user didn't mention. Use the full
+  portfolio ONLY when the user explicitly asks about their whole portfolio ("my portfolio",
+  "all my stocks", "everything").
 - Informational / explanatory questions that want an explanation rather than a buy/sell/hold call
   ("summarize this video", "what did the analyst say", "what is a doji", "what's NVDA's P/E",
   "explain X") => intent "answer".

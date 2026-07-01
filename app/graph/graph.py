@@ -23,20 +23,22 @@ from app.agents.synthesis import synthesis_node
 
 MAX_HOPS = 4
 
-CONTEXT_SYSTEM = """You are StockChat's context-gathering agent. Your ONLY job is to gather the
-right data to answer the user's stock question by calling tools. You do NOT answer the question
-yourself — another step does that.
+CONTEXT_SYSTEM = """You are StockChat's context-gathering agent. Your ONLY job is to gather data by
+calling tools so another step can evaluate the user's stocks. You do NOT answer yourself.
 
-Guidance:
-- If the user references a YouTube video, FIRST call get_youtube_transcript. Then, if the analyst
-  discusses chart patterns, technical setups, or price levels, ALSO call get_candles for the
-  relevant tickers.
-- For each stock the user asks about, gather what's relevant: get_market_data for valuation,
-  get_analyst_ratings for professional consensus, get_news for current headlines, get_candles for
-  price action.
-- Gather only what's relevant to THIS question. When you have enough context, stop calling tools.
+REQUIRED for EVERY focus stock: call get_market_data AND get_analyst_ratings. These are the
+baseline grounding for the evaluation and must always be gathered, even when a video is involved.
+Do not skip them.
 
-Portfolio tickers: {portfolio}. Focus stocks for this question: {tickers}."""
+Then add context when relevant:
+- If the user references a YouTube video, call get_youtube_transcript. If that video or the question
+  involves chart patterns, technicals, or price levels, also call get_candles for each focus stock.
+- Call get_news when current headlines are relevant.
+
+Gather data for EACH focus stock. Only stop once you have market data and analyst ratings for every
+focus stock (plus any relevant transcript/candles/news).
+
+Focus stocks for this question: {tickers}. (Full portfolio: {portfolio}.)
 
 
 def build_graph(llm: BaseChatModel):

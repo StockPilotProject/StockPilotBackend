@@ -24,10 +24,12 @@ stance is exactly one of: Hold, Sell, Buy More
 confidence is exactly one of: low, medium, high
 
 Rules:
+- Return exactly ONE object for EACH focus stock listed below. Never return an empty array — if a
+  focus stock has thin grounding, still evaluate it with whatever data is present and set
+  confidence "low", explaining the limitation in reasoning.
 - Ground every evaluation in the gathered context (market data, analyst ratings, news,
   price action, analyst video transcript).
 - In "source", state what you grounded on, e.g. "analyst consensus + 3mo price action + video".
-- If the context lacks real grounding for a stock, set confidence "low" and say so in reasoning.
 - Higher confidence only when multiple independent sources agree (e.g. fundamentals + analyst
   consensus + the video all point the same way).
 - You evaluate based on the context; you do not give financial advice."""

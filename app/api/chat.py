@@ -40,9 +40,10 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         ],
     )
 
-    # If the router supplied tickers, scope to those (restricted to held tickers).
-    held = {h["ticker"] for h in holdings_rows}
-    preset = [t.upper() for t in (req.tickers or []) if t.upper() in held]
+    # Scope the evaluation to the router-supplied tickers as-is. We do NOT restrict to
+    # held tickers — if the user explicitly asks to evaluate a stock they don't own
+    # (e.g. "evaluate AAPL"), we still evaluate it. The market-data tool validates tickers.
+    preset = [t.upper() for t in (req.tickers or [])]
 
     yt_match = _YT_URL.search(req.context)
     youtube_source = yt_match.group(0) if yt_match else None
