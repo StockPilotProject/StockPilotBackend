@@ -1,4 +1,4 @@
--- StockChat database schema
+-- StockPilot database schema
 -- Run this in Supabase Studio → SQL Editor → New Query → Run
 --
 -- Supabase provides auth.users automatically (managed by Supabase Auth).

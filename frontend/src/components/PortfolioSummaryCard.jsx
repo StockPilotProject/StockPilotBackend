@@ -73,7 +73,7 @@ export default function PortfolioSummaryCard() {
   const dailyUp = totals.daily_pnl >= 0;
 
   return (
-    <div className="rounded-2xl overflow-hidden bg-white/5 border border-white/10 backdrop-blur-md shadow-xl">
+    <div className="rounded-2xl overflow-hidden bg-white/[0.05] border border-white/10 shadow-lg">
       {/* Totals header */}
       <div className="px-4 pt-4 pb-3 border-b" style={{ borderColor: "var(--border-subtle)" }}>
         <p className="text-xs mb-1" style={{ color: "var(--text-faint)" }}>Portfolio value</p>

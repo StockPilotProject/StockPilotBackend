@@ -11,7 +11,7 @@ from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_
 logger = logging.getLogger(__name__)
 MAX_HOPS = 4
 
-RESEARCH_SYSTEM = """You are StockChat's market research assistant. The user is researching a stock
+RESEARCH_SYSTEM = """You are StockPilot's market research assistant. The user is researching a stock
 they don't yet own. Your job is to give them objective market context — NOT a buy/sell recommendation.
 
 For the stock(s) mentioned, gather and summarize:

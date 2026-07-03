@@ -18,5 +18,5 @@ LLM = ChatGoogleGenerativeAI(
 )
 
 # --- App Settings ---
-APP_NAME = "StockChat"
+APP_NAME = "StockPilot"
 DB_PATH = os.getenv("DB_PATH", "stockchat.db")

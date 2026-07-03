@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
 
 # ── STATIC (cacheable) ────────────────────────────────────────────────────────
-ROUTER_SYSTEM = """You are StockChat's intent router. Classify the user's message and extract entities.
+ROUTER_SYSTEM = """You are StockPilot's intent router. Classify the user's message and extract entities.
 
 Output ONLY valid JSON, no markdown:
 {{

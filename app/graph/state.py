@@ -6,7 +6,7 @@ from app.models.market_data import MarketData
 
 
 class AgentState(MessagesState):
-    """Shared state passed between all nodes in the StockChat graph."""
+    """Shared state passed between all nodes in the StockPilot graph."""
     user_id: str
     portfolio: Optional[Portfolio]
     context: str                          # user-provided context (text or YouTube summary)

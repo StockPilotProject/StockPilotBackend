@@ -160,7 +160,7 @@ export default function EvaluationCard({ evaluation }) {
   const conf = confidenceStyle[confidence] || confidenceStyle.low;
 
   return (
-    <div className="rounded-2xl overflow-hidden bg-white/5 border border-white/10 backdrop-blur-md shadow-xl">
+    <div className="rounded-2xl overflow-hidden bg-white/[0.05] border border-white/10 shadow-lg">
       {/* Header */}
       <div className="flex items-baseline gap-2 px-4 pt-4 pb-1">
         <span className="font-bold text-lg font-mono" style={{ color: "var(--text)" }}>{ticker}</span>

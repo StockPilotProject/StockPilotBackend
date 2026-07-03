@@ -1,12 +1,12 @@
-# StockChat
+# StockPilot
 
-AI portfolio evaluation from the analysts you follow. StockChat monitors financial analysts across YouTube (Twitter/X and Instagram planned), matches their insights against your portfolio, and delivers per-stock evaluations with reasoning.
+AI portfolio evaluation from the analysts you follow. StockPilot monitors financial analysts across YouTube (Twitter/X and Instagram planned), matches their insights against your portfolio, and delivers per-stock evaluations with reasoning.
 
 > **We evaluate, we don't recommend. You decide.** Nothing here is financial advice.
 
 ## Vision
 
-StockChat is not a context cache or a fancier aggregator. The goal is a **learning system that closes the loop**: it observes what analysts recommend, records what actually happened, learns from the gap, and uses that to keep users grounded and cautious — never overconfident. See [DESIGN.md](DESIGN.md) for the full North Star and roadmap.
+StockPilot is not a context cache or a fancier aggregator. The goal is a **learning system that closes the loop**: it observes what analysts recommend, records what actually happened, learns from the gap, and uses that to keep users grounded and cautious — never overconfident. See [DESIGN.md](DESIGN.md) for the full North Star and roadmap.
 
 ## Architecture
 

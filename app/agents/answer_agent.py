@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 MAX_HOPS = 4
 
-ANSWER_SYSTEM = """You are StockChat's assistant. Answer the user's stock-related question
+ANSWER_SYSTEM = """You are StockPilot's assistant. Answer the user's stock-related question
 clearly and concisely.
 
 CRITICAL RULE: If the user mentions an analyst by name (e.g. "SRxTrades", "my analyst",

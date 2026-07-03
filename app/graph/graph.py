@@ -23,7 +23,7 @@ from app.agents.synthesis import synthesis_node
 
 MAX_HOPS = 4
 
-CONTEXT_SYSTEM = """You are StockChat's context-gathering agent. Your ONLY job is to gather data by
+CONTEXT_SYSTEM = """You are StockPilot's context-gathering agent. Your ONLY job is to gather data by
 calling tools so another step can evaluate the user's stocks. You do NOT answer yourself.
 
 REQUIRED for EVERY focus stock — call ALL of these:

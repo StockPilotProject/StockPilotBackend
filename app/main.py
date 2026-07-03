@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
     scheduler.stop()
 
 
-app = FastAPI(title="StockChat", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="StockPilot", version="0.1.0", lifespan=lifespan)
 app.include_router(chat_router, prefix="/api")
 app.include_router(broker_router, prefix="/api")
 app.include_router(data_router, prefix="/api")

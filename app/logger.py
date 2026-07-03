@@ -3,7 +3,7 @@ import sys
 from datetime import datetime, timezone
 
 
-class StockChatFormatter(logging.Formatter):
+class StockPilotFormatter(logging.Formatter):
     LEVEL_COLORS = {
         "DEBUG":    "\033[36m",   # cyan
         "INFO":     "\033[32m",   # green
@@ -35,7 +35,7 @@ class StockChatFormatter(logging.Formatter):
 
 def setup_logging(level: str = "INFO") -> None:
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(StockChatFormatter())
+    handler.setFormatter(StockPilotFormatter())
 
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))

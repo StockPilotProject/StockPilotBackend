@@ -65,7 +65,7 @@ def _get_client_id() -> str:
     if _client_id:
         return _client_id
     body = {
-        "client_name": "StockChat",
+        "client_name": "StockPilot",
         "redirect_uris": [REDIRECT_URI],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -171,7 +171,7 @@ def _mcp(access_token: str) -> "list[Holding]":
     init = call("initialize", {
         "protocolVersion": "2025-06-18",
         "capabilities": {},
-        "clientInfo": {"name": "StockChat", "version": "0.1.0"},
+        "clientInfo": {"name": "StockPilot", "version": "0.1.0"},
     })
     init.raise_for_status()
     session_id = init.headers.get("Mcp-Session-Id")

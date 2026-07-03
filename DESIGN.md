@@ -1,8 +1,8 @@
-# StockChat — Product Design Document
+# StockPilot — Product Design Document
 
 ## Vision
 
-StockChat is an autonomous AI agent platform that monitors your favorite financial analysts across YouTube, Twitter/X, and Instagram, matches their insights against your personal stock portfolio, and delivers daily evaluations with reasoning — so you never miss a signal even when you don't have time to check every platform.
+StockPilot is an autonomous AI agent platform that monitors your favorite financial analysts across YouTube, Twitter/X, and Instagram, matches their insights against your personal stock portfolio, and delivers daily evaluations with reasoning — so you never miss a signal even when you don't have time to check every platform.
 
 > **We evaluate, we don't recommend. You decide.**
 
@@ -10,7 +10,7 @@ StockChat is an autonomous AI agent platform that monitors your favorite financi
 
 ## North Star (the long-term vision — design everything toward this)
 
-StockChat is not a context cache or a fancier aggregator. The end goal is a **learning system that closes the loop**: it observes what analysts recommend, records what actually happened, learns from the gap, and uses that to keep users grounded and cautious — never overconfident.
+StockPilot is not a context cache or a fancier aggregator. The end goal is a **learning system that closes the loop**: it observes what analysts recommend, records what actually happened, learns from the gap, and uses that to keep users grounded and cautious — never overconfident.
 
 Three pillars define the vision. Every small feature should be shaped to fit them so the
 vision assembles incrementally instead of requiring a rewrite.
@@ -183,13 +183,13 @@ Retail investors already have a trusted circle of analysts they follow across so
 2. Mentally map what the analyst said → to stocks they hold
 3. Decide what to do
 
-This is time-consuming, incomplete (easy to miss posts), and mentally taxing. StockChat automates steps 1 and 2, presenting step 3 as a structured, reasoned evaluation — keeping the human in the loop for the final decision.
+This is time-consuming, incomplete (easy to miss posts), and mentally taxing. StockPilot automates steps 1 and 2, presenting step 3 as a structured, reasoned evaluation — keeping the human in the loop for the final decision.
 
 ---
 
 ## Competitive Landscape
 
-| Feature | ChatGPT | Magnifi | Tiingo/Benzinga | **StockChat** |
+| Feature | ChatGPT | Magnifi | Tiingo/Benzinga | **StockPilot** |
 |---|---|---|---|---|
 | Portfolio-aware analysis | Manual | ✅ | ❌ | ✅ |
 | Follows YOUR specific analysts | ❌ | ❌ | ❌ | ✅ |
@@ -205,7 +205,7 @@ This is time-consuming, incomplete (easy to miss posts), and mentally taxing. St
 
 ## Core Concepts
 
-### StockChatAgent
+### StockPilotAgent
 The primary AI agent. Given a context (news, earnings, macro event, or analyst content), it:
 - Identifies the relevant pattern or market signal
 - Maps the signal to stocks in the user's portfolio
@@ -261,7 +261,7 @@ def evaluation_agent(state, llm):
 └────────────────────┬────────────────────────────────┘
                      │
 ┌────────────────────▼────────────────────────────────┐
-│                 StockChatAgent                       │
+│                 StockPilotAgent                       │
 │   - Context analysis                                 │
 │   - Portfolio mapping                                │
 │   - Hold/Sell/Buy evaluation                         │
@@ -451,8 +451,8 @@ Address before any real broker connection goes live.
 
 **Strategic decision:** Robinhood-first for production. It is the dominant retail broker,
 so one integration covers most target users, and it avoids SnapTrade's per-connected-user
-production cost. StockChat is positioned as the user's **personal agent** for Robinhood —
-"not everyone builds their own agent; StockChat is yours."
+production cost. StockPilot is positioned as the user's **personal agent** for Robinhood —
+"not everyone builds their own agent; StockPilot is yours."
 
 (SnapTrade remains a viable dev/testing option and a future multi-broker path, but is paid
 at production scale.)
@@ -460,7 +460,7 @@ at production scale.)
 ### How it works — official Robinhood Trading MCP
 Robinhood hosts an MCP server at `https://agent.robinhood.com/mcp/trading` (the official
 "Agentic Trading" feature). It is a standard MCP **OAuth 2.0 protected resource** — any MCP
-client can connect, so StockChat's backend connects as one. Verified discovery metadata:
+client can connect, so StockPilot's backend connects as one. Verified discovery metadata:
 
 | Field | Value |
 |---|---|
@@ -492,7 +492,7 @@ Decision: **never persist Robinhood tokens.**
 - Refresh = user re-authorizes ("Refresh from Robinhood"); we fetch a new snapshot and discard
   the token again.
 
-**Trust story:** "StockChat never stores your Robinhood credentials. We read your holdings
+**Trust story:** "StockPilot never stores your Robinhood credentials. We read your holdings
 once, then forget the connection."
 
 **Accepted tradeoff:** no silent background holdings refresh (user must be present to re-auth).
@@ -584,4 +584,4 @@ token being capable of it. Consistent with *evaluate, don't advise*.
 
 ## Disclaimer
 
-StockChat is an informational tool. All evaluations are generated by AI based on publicly available content from user-configured analyst sources. Nothing produced by StockChat constitutes financial advice, investment recommendations, or endorsement of any security. Always consult a qualified financial advisor before making investment decisions.
+StockPilot is an informational tool. All evaluations are generated by AI based on publicly available content from user-configured analyst sources. Nothing produced by StockPilot constitutes financial advice, investment recommendations, or endorsement of any security. Always consult a qualified financial advisor before making investment decisions.
