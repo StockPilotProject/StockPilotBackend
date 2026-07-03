@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import EvaluationCard from "./EvaluationCard";
 import CandlestickChart from "./CandlestickChart";
-import { evaluatePortfolio, routeMessage, answerMessage } from "../api";
+import PortfolioSummaryCard from "./PortfolioSummaryCard";
+import { evaluatePortfolio, routeMessage, answerMessage, researchStock } from "../api";
 import { fetchCandles } from "../lib/marketApi";
 
 function Message({ msg }) {
@@ -66,6 +67,15 @@ function Message({ msg }) {
     );
   }
 
+  if (msg.type === "portfolio-summary") {
+    return (
+      <div className="space-y-2 max-w-[92%] w-full">
+        <p className="text-xs text-gray-400 dark:text-gray-500 pl-1">Portfolio snapshot · live prices</p>
+        <PortfolioSummaryCard />
+      </div>
+    );
+  }
+
   if (msg.type === "chart") {
     return (
       <div className="space-y-2 max-w-[92%] w-full">
@@ -94,7 +104,7 @@ function Message({ msg }) {
           </span>
           <span>
             {msg.type === "thinking-chart" ? "Loading chart…" :
-             msg.type === "thinking-answer" ? "Thinking…" : "Analyzing your portfolio…"}
+             msg.type === "thinking-answer" ? "Thinking…" : "Analyzing…"}
           </span>
         </div>
       </div>
@@ -104,20 +114,44 @@ function Message({ msg }) {
   return null;
 }
 
+// Initial conversation state — ~30 tokens sent to router instead of full history
+const EMPTY_STATE = {
+  focus_ticker: null,
+  focus_analyst: null,
+  last_intent: null,
+  last_period: "6mo",
+  recent_tickers: [],
+  last_youtube_url: null,
+};
+
 export default function ChatPanel({ holdings }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef(null);
-  // Compact conversation history for the router (continuity across turns).
-  const historyRef = useRef([]);
+
+  // Structured conversation state replaces raw history for the router.
+  // The answer agent still gets a compact history for reference resolution.
+  const stateRef = useRef({ ...EMPTY_STATE });
+  const historyRef = useRef([]);        // answer agent history (last 6 turns)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  function updateState(patch) {
+    stateRef.current = { ...stateRef.current, ...patch };
+  }
+
   function pushHistory(role, text) {
-    historyRef.current = [...historyRef.current, { role, text }].slice(-8);
+    historyRef.current = [...historyRef.current, { role, text }].slice(-6);
+  }
+
+  // Extract analyst name from a message like "what did SRxTrades say"
+  function extractAnalystName(msg) {
+    // Try to get a name that isn't a common word — heuristic: CamelCase or all-caps word
+    const m = msg.match(/\b([A-Z][a-zA-Z0-9]{2,}|[A-Z]{2,})\b/);
+    return m ? m[1] : null;
   }
 
   async function runEvaluate(userMsg, tickers) {
@@ -128,7 +162,13 @@ export default function ChatPanel({ holdings }) {
         ...prev.filter((m) => m.type !== "thinking"),
         { type: "evaluations", evaluations: report.evaluations, invalidTickers, youtubeSource },
       ]);
-      pushHistory("assistant", `(evaluated ${report.evaluations.map((e) => e.ticker).join(", ") || "portfolio"})`);
+      const evaluatedTickers = report.evaluations.map((e) => e.ticker);
+      updateState({
+        last_intent: "evaluate",
+        focus_ticker: evaluatedTickers[0] || null,
+        recent_tickers: [...new Set([...evaluatedTickers, ...stateRef.current.recent_tickers])].slice(0, 5),
+      });
+      pushHistory("assistant", `(evaluated ${evaluatedTickers.join(", ") || "portfolio"})`);
     } catch {
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking"),
@@ -140,12 +180,71 @@ export default function ChatPanel({ holdings }) {
   async function runAnswer(userMsg) {
     setMessages((prev) => [...prev, { type: "thinking-answer" }]);
     try {
-      const raw = await answerMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
+      const raw = await answerMessage({
+        message: userMsg,
+        history: historyRef.current.slice(0, -1),
+        state: stateRef.current,
+      });
       const answer = raw?.trim() || "I wasn't able to find a clear answer. Try syncing your analysts or rephrasing the question.";
       setMessages((prev) => [
         ...prev.filter((m) => m.type !== "thinking-answer"),
         { type: "assistant", text: answer },
       ]);
+      updateState({ last_intent: "answer" });
+      pushHistory("assistant", answer.slice(0, 200));
+    } catch {
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-answer"),
+        { type: "error", text: "Could not get an answer. Make sure the backend is running." },
+      ]);
+    }
+  }
+
+  async function runPortfolioSummary() {
+    setMessages((prev) => [...prev, { type: "portfolio-summary" }]);
+    updateState({ last_intent: "portfolio_summary" });
+  }
+
+  async function runResearch(userMsg, tickers) {
+    setMessages((prev) => [...prev, { type: "thinking-answer" }]);
+    try {
+      const raw = await researchStock({ message: userMsg, tickers, state: stateRef.current });
+      const answer = raw?.trim() || "Couldn't retrieve enough market data for that stock. Try again shortly.";
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-answer"),
+        { type: "assistant", text: answer },
+      ]);
+      if (tickers.length === 1) updateState({ focus_ticker: tickers[0], last_intent: "research" });
+      pushHistory("assistant", answer.slice(0, 200));
+    } catch {
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-answer"),
+        { type: "error", text: "Could not fetch market data. Make sure the backend is running." },
+      ]);
+    }
+  }
+
+  async function runAnalyst(userMsg) {
+    // Analyst intent routes to the answer agent but primes get_all_analyst_facts.
+    // We pass a modified message that makes the analyst intent explicit to avoid
+    // the answer agent needing to re-classify.
+    setMessages((prev) => [...prev, { type: "thinking-answer" }]);
+    try {
+      const analystName = stateRef.current.focus_analyst || extractAnalystName(userMsg);
+      const augmented = analystName
+        ? `[analyst: ${analystName}] ${userMsg}`
+        : userMsg;
+      const raw = await answerMessage({
+        message: augmented,
+        history: historyRef.current.slice(0, -1),
+        state: stateRef.current,
+      });
+      const answer = raw?.trim() || "I couldn't find any data for that analyst yet. Try syncing them first.";
+      setMessages((prev) => [
+        ...prev.filter((m) => m.type !== "thinking-answer"),
+        { type: "assistant", text: answer },
+      ]);
+      if (analystName) updateState({ focus_analyst: analystName, last_intent: "analyst" });
       pushHistory("assistant", answer.slice(0, 200));
     } catch {
       setMessages((prev) => [
@@ -163,6 +262,12 @@ export default function ChatPanel({ holdings }) {
         ...prev.filter((m) => m.type !== "thinking-chart"),
         { type: "chart", ticker: data.ticker, period: data.period, candles: data.candles },
       ]);
+      updateState({
+        last_intent: "chart",
+        focus_ticker: data.ticker,
+        last_period: data.period,
+        recent_tickers: [...new Set([data.ticker, ...stateRef.current.recent_tickers])].slice(0, 5),
+      });
       pushHistory("assistant", `(showed ${data.ticker} ${data.period} chart)`);
     } catch {
       setMessages((prev) => [
@@ -183,16 +288,30 @@ export default function ChatPanel({ holdings }) {
     setLoading(true);
 
     try {
-      // Router classifies intent + extracts entities (incl. tickers mentioned alongside
-      // a YouTube link), with conversation continuity.
-      const r = await routeMessage({ message: userMsg, history: historyRef.current.slice(0, -1) });
+      const r = await routeMessage({ message: userMsg, state: stateRef.current });
+
+      // Update focus_ticker from router if it resolved a reference
+      if (r.focus_ticker) {
+        updateState({ focus_ticker: r.focus_ticker });
+      }
+
+      if (r.intent === "portfolio_summary") {
+        await runPortfolioSummary();
+        return;
+      }
+
+      if (r.intent === "research") {
+        await runResearch(userMsg, r.tickers);
+        return;
+      }
 
       if (r.intent === "chart") {
-        if (!r.ticker) {
+        const ticker = r.ticker || stateRef.current.focus_ticker;
+        if (!ticker) {
           setMessages((prev) => [...prev, { type: "error", text: "Which stock? Try e.g. \"NVDA chart\"." }]);
           return;
         }
-        await runChart(r.ticker, r.period);
+        await runChart(ticker, r.period || stateRef.current.last_period || "6mo");
         return;
       }
 
@@ -201,20 +320,35 @@ export default function ChatPanel({ holdings }) {
         return;
       }
 
+      if (r.intent === "analyst") {
+        await runAnalyst(userMsg);
+        return;
+      }
+
       if (r.intent === "other") {
         setMessages((prev) => [
           ...prev,
-          { type: "error", text: "I can chart a stock (\"NVDA chart\"), evaluate your holdings, or answer questions about your stocks and analyst videos." },
+          { type: "assistant", text: "I can chart a stock (\"NVDA chart\"), evaluate your holdings, or answer questions about your stocks and analyst videos." },
         ]);
         return;
       }
 
-      // evaluate — scope to the router's tickers (only the asked-about stocks)
+      // evaluate
       if (holdings.length === 0) {
         setMessages((prev) => [...prev, { type: "error", text: "Add at least one stock to your portfolio first." }]);
         return;
       }
-      await runEvaluate(userMsg, r.tickers);
+      // Resolve tickers: use router result, or fall back to focus_ticker, or all holdings
+      const tickers = r.tickers?.length
+        ? r.tickers
+        : stateRef.current.focus_ticker
+          ? [stateRef.current.focus_ticker]
+          : holdings.map((h) => h.ticker);
+
+      // Update focus_ticker if a single stock was selected
+      if (tickers.length === 1) updateState({ focus_ticker: tickers[0] });
+
+      await runEvaluate(userMsg, tickers);
     } finally {
       setLoading(false);
     }
@@ -231,7 +365,7 @@ export default function ChatPanel({ holdings }) {
             </div>
             <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Welcome to StockChat</h2>
             <p className="text-sm text-gray-400 dark:text-gray-500 max-w-sm">
-              Add your stocks in the portfolio panel, then describe a market context or paste a YouTube analyst video URL.
+              Add your stocks in the portfolio panel, then ask about a stock, chart it, or ask what your analysts said.
             </p>
           </div>
         )}
@@ -248,7 +382,7 @@ export default function ChatPanel({ holdings }) {
       >
         <input
           className="flex-1 border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400"
-          placeholder="Describe a context or paste a YouTube URL…"
+          placeholder="Ask about a stock, chart it, or ask what your analyst said…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           disabled={loading}
@@ -261,7 +395,7 @@ export default function ChatPanel({ holdings }) {
           <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
           </svg>
-          Evaluate
+          Send
         </button>
       </form>
     </div>

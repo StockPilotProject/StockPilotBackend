@@ -40,23 +40,30 @@ StockChat is not a context cache or a fancier aggregator. The goal is a **learni
 ```
 
 ### Intent router (`POST /api/route`)
-One LLM call classifies the message (with conversation history for continuity) and extracts
-entities, so not every request runs the full pipeline:
-- **chart** → fetch OHLC candles (`/stock/{ticker}/candles`) and render a candlestick chart — no further LLM
-- **evaluate** → run the tool-calling agent (`/chat`); `tickers` scopes which holdings to evaluate
-- **answer** → run the answer agent (`/answer`) for informational questions (summarize a video, explain a concept, look up a fact)
-- **other** → brief guidance
+One LLM call classifies each message and extracts entities. Uses a compact **conversation state
+object** (~30 tokens) instead of raw history for continuity — resolves references like "it",
+"same stock", "my analyst" without re-reading full history.
+
+| Intent | What happens |
+|---|---|
+| `portfolio_summary` | Fetch live prices + P&L for all holdings via yfinance |
+| `chart` | Fetch OHLC candles and render a candlestick chart — no LLM |
+| `evaluate` | Run the tool-calling agent for stocks **in the user's portfolio** |
+| `research` | Run the research agent for stocks **not in the portfolio** — market context only, no verdict |
+| `answer` | Run the answer agent for informational questions (concepts, video summaries) |
+| `analyst` | Run the answer agent primed to call `get_all_analyst_facts` first |
+| `other` | Brief guidance |
 
 ### Tool-calling agent (`/chat`)
-Replaces the old fixed graph. A bounded loop dynamically gathers context, then a synthesis step answers:
+A bounded loop dynamically gathers context, then a synthesis step produces a balanced evaluation:
 ```
 context_agent ⇄ tools   (think → call tool → observe, max 4 hops)
-      → synthesis        (grounded evaluation from the gathered context)
+      → synthesis        (grounded evaluation — no buy/sell verdict, user decides)
 ```
-- **context_agent** — decides which tools to call for the question (e.g. transcript first, then candles if the analyst discusses charts)
-- **tools** — `get_market_data`, `get_candles`, `get_news`, `get_analyst_ratings`, `get_youtube_transcript`
-- **synthesis** — produces Hold/Sell/Buy More + reasoning, citing what it grounded on
-- Adding a capability = adding a `@tool` in `app/tools/registry.py` (the knowledge pillars slot in here later)
+- **context_agent** — decides which tools to call (transcript, candles, ratings, analyst facts)
+- **tools** — `get_market_data`, `get_candles`, `get_news`, `get_analyst_ratings`, `get_youtube_transcript`, `identify_candle_patterns`, `get_analyst_facts`
+- **synthesis** — produces signal + reasoning presenting bull/bear sides; structured detail (metrics, patterns, analyst facts) passed to frontend for the "Full analysis" expand view
+- Adding a capability = adding a `@tool` in `app/tools/registry.py`
 
 ## The Five Knowledge Pillars
 
@@ -109,10 +116,9 @@ user_id    uuid FK → auth.users  ───────────────
 ticker     text                  id            uuid PK
 shares     numeric               user_id       uuid FK → auth.users
 avg_cost   numeric               ticker        text
-source     text (manual|broker:*) stance       text (Hold|Sell|Buy More)
-created_at timestamptz           signal        text
-unique (user_id, ticker, source) reasoning     text
-                                 confidence    text (low|medium|high)
+source     text (manual|broker:*) signal        text
+created_at timestamptz           reasoning     text
+unique (user_id, ticker, source) confidence    text (low|medium|high)
 connected_accounts               source        text
 ─────────────────                context       text
 id          uuid PK              youtube_source text
@@ -130,40 +136,72 @@ build order in [DESIGN.md](DESIGN.md).
 
 ## Setup
 
-### Backend
+### Prerequisites
+- Python 3.12+
+- Node 18+
+- A Supabase project (free tier works)
+- Google Gemini API key (or swap to Claude/OpenAI in `app/config.py`)
+
+### 1 — Database
+Run [supabase/schema.sql](supabase/schema.sql) in the Supabase SQL Editor, then run each
+file in [supabase/migrations/](supabase/migrations/) in order. Enable the Google auth
+provider in Authentication → Providers.
+
+### 2 — Backend
 ```bash
+# From the repo root
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env          # add GOOGLE_API_KEY + Supabase keys
-uvicorn app.main:app --reload --port 8000
+
+cp .env.example .env
+# Edit .env and fill in:
+#   GOOGLE_API_KEY        — Gemini API key (or swap provider in app/config.py)
+#   SUPABASE_URL          — your Supabase project URL
+#   SUPABASE_SERVICE_KEY  — service role key (bypasses RLS, backend only)
+#   YOUTUBE_API_KEY       — YouTube Data API v3 key (for analyst sync)
+
+uvicorn app.main:app --port 8000
+# Runs on http://localhost:8000
+# APScheduler triggers a daily YouTube analyst sync at 06:00 UTC automatically
 ```
 
-### Frontend
+### 3 — Frontend
 ```bash
 cd frontend
 npm install
-cp .env.example .env          # add VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY
+
+cp .env.example .env
+# Edit .env and fill in:
+#   VITE_SUPABASE_URL       — same Supabase project URL
+#   VITE_SUPABASE_ANON_KEY  — anon/public key (safe for the browser)
+
 npm run dev
+# Runs on http://localhost:5173
+# Proxies /api/* to http://localhost:8000 via vite.config.js
 ```
 
-### Database
-Run [supabase/schema.sql](supabase/schema.sql) in the Supabase SQL Editor, then enable the
-Google auth provider in Authentication → Providers.
+Both servers must be running at the same time. The frontend is a thin client — all data
+operations go through the FastAPI backend; Supabase is used only for auth tokens in the browser.
 
 ## Status
 
-- [x] Phase 1 — Core chat evaluation agent
-- [x] Phase 2 — Live market data (yfinance)
-- [x] Phase 3 — YouTube transcript analysis
-- [x] Auth (Google OAuth via Supabase)
-- [x] Per-user persistence (portfolio, analysts, evaluations)
+- [x] Core evaluation agent (LangGraph tool-calling loop + synthesis)
+- [x] Live market data — yfinance (price, P/E, 52w range, analyst ratings)
+- [x] YouTube transcript analysis
+- [x] Candlestick pattern recognition (LLM on OHLC data, matched against strategy library)
+- [x] Auth — Google OAuth via Supabase
+- [x] Per-user persistence — portfolio, analysts, evaluations
 - [x] Broker sync — Robinhood (official Trading MCP, OAuth, ephemeral token)
-- [x] Intent router + candlestick charts in chat
-- [x] Tool-calling agent (LLM selects tools per request) + answer path
+- [x] Intent router — 7 intents with conversation state continuity (no raw history)
+- [x] YouTube analyst monitoring — daily APScheduler sync + on-demand trigger
+- [x] Analyst fact/strategy extraction and per-user knowledge base
+- [x] Portfolio P&L summary — daily + total unrealized gain/loss per holding
+- [x] Research mode — market context for stocks not in portfolio, no verdict
+- [x] Evaluation cards — short summary + inline "Full analysis" expand
+- [x] No buy/sell/hold recommendations — evaluation presents data, user decides
 - [ ] Knowledge layer (five pillars) — build order in DESIGN.md
-- [ ] Phase 4 — Twitter/X
-- [ ] Phase 5 — Instagram
+- [ ] Session management / chat history
+- [ ] Twitter/X analyst monitoring
+- [ ] Instagram analyst monitoring
 - [ ] More brokers (Fidelity, Coinbase)
-- [ ] Background analyst monitoring
-- [ ] Session management / history

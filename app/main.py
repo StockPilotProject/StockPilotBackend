@@ -10,6 +10,7 @@ from app.api.data import router as data_router
 from app.api.market import router as market_router
 from app.api.intent import router as intent_router
 from app.api.sync import router as sync_router
+from app.api.portfolio import router as portfolio_router
 from app.services import scheduler
 
 setup_logging(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -29,6 +30,7 @@ app.include_router(data_router, prefix="/api")
 app.include_router(market_router, prefix="/api")
 app.include_router(intent_router, prefix="/api")
 app.include_router(sync_router, prefix="/api")
+app.include_router(portfolio_router, prefix="/api")
 
 
 @app.exception_handler(Exception)

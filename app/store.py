@@ -89,7 +89,7 @@ def delete_holding(user_id: str, ticker: str) -> None:
 # ---------------- Analyst sources ----------------
 def get_analysts(user_id: str) -> list[dict]:
     res = service_client().table("analyst_sources").select(
-        "id, platform, handle, url, created_at"
+        "id, platform, handle, url, created_at, last_fetched"
     ).eq("user_id", user_id).order("created_at").execute()
     return res.data or []
 
@@ -115,7 +115,6 @@ def save_evaluations(user_id: str, evaluations: list, context: str, youtube_sour
         {
             "user_id": user_id,
             "ticker": ev.ticker,
-            "stance": ev.stance,
             "signal": ev.signal,
             "reasoning": ev.reasoning,
             "confidence": ev.confidence,
@@ -177,11 +176,19 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
         })
     if not rows:
         return 0
-    # upsert to skip duplicates (unique constraint on analyst_id, source_url, ticker)
+    # Deduplicate within this batch — LLM can extract the same fact twice.
+    # PostgreSQL upsert errors if two rows in the same batch share the conflict key.
+    seen = set()
+    unique_rows = []
+    for r in rows:
+        key = (r["analyst_id"], r["source_url"], r["ticker"])
+        if key not in seen:
+            seen.add(key)
+            unique_rows.append(r)
     service_client().table("fact_ledger").upsert(
-        rows, on_conflict="analyst_id,source_url,ticker"
+        unique_rows, on_conflict="analyst_id,source_url,ticker"
     ).execute()
-    return len(rows)
+    return len(unique_rows)
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
@@ -259,6 +266,6 @@ def get_strategies_by_names(names: list[str]) -> list[dict]:
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
     res = service_client().table("evaluations").select(
-        "ticker, stance, signal, reasoning, confidence, source, youtube_source, generated_at"
+        "ticker, signal, reasoning, confidence, source, youtube_source, generated_at"
     ).eq("user_id", user_id).order("generated_at", desc=True).limit(limit).execute()
     return res.data or []

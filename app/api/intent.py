@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import List, Optional
@@ -5,8 +6,10 @@ from app.config import LLM
 from app.auth import get_current_user_id
 from app.agents.router import route
 from app.agents.answer_agent import run_answer
+from app.agents.research_agent import run_research
 from app import store
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -17,6 +20,7 @@ class HistoryItem(BaseModel):
 
 class RouteRequest(BaseModel):
     message: str
+    state: dict = {}
     history: List[HistoryItem] = []
 
 
@@ -25,6 +29,7 @@ class RouteResponse(BaseModel):
     ticker: Optional[str] = None
     period: str = "6mo"
     tickers: List[str] = []
+    focus_ticker: Optional[str] = None
 
 
 class AnswerResponse(BaseModel):
@@ -34,20 +39,43 @@ class AnswerResponse(BaseModel):
 @router.post("/route", response_model=RouteResponse)
 def route_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
     portfolio_tickers = [h["ticker"] for h in store.get_holdings(user_id)]
-    history = [h.model_dump() for h in req.history]
-    result = route(LLM, req.message, history, portfolio_tickers)
+    portfolio_set = set(portfolio_tickers)
+
+    result = route(LLM, req.message, req.state, portfolio_tickers)
+
+    # Expand portfolio sentinel
+    if result.get("tickers") == ["ALL_PORTFOLIO"]:
+        result["tickers"] = portfolio_tickers
+
+    # Detect research intent: user asked to evaluate a stock they don't own
+    if result.get("intent") == "evaluate" and result.get("tickers"):
+        outside = [t for t in result["tickers"] if t not in portfolio_set]
+        if outside and len(outside) == len(result["tickers"]):
+            # All tickers are outside portfolio → research mode
+            result["intent"] = "research"
+
     return RouteResponse(**result)
 
 
 @router.post("/answer", response_model=AnswerResponse)
 def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
-    import logging as _logging
-    _log = _logging.getLogger("app.api.intent")
-    _log.info("answer endpoint | user=%s message=%s", user_id[:8], req.message[:80])
+    logger.info("answer | user=%s msg=%s", user_id[:8], req.message[:80])
     history = [h.model_dump() for h in req.history]
     try:
         answer = run_answer(LLM, req.message, history, user_id=user_id)
     except Exception as e:
-        _log.error("answer endpoint | run_answer raised: %s", e, exc_info=True)
+        logger.error("answer | run_answer raised: %s", e, exc_info=True)
+        raise
+    return AnswerResponse(answer=answer)
+
+
+@router.post("/research", response_model=AnswerResponse)
+def research_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
+    logger.info("research | user=%s tickers=%s", user_id[:8], req.state.get("tickers"))
+    tickers = req.state.get("tickers") or []
+    try:
+        answer = run_research(LLM, req.message, tickers, user_id=user_id)
+    except Exception as e:
+        logger.error("research | run_research raised: %s", e, exc_info=True)
         raise
     return AnswerResponse(answer=answer)

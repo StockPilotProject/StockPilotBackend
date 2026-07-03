@@ -1,11 +1,15 @@
 """
-Intent router — classifies a chat message and extracts entities, using recent
-conversation history for continuity. One cheap LLM call.
+Intent router — classifies a message into one of 5 intents and extracts entities.
 
-Returns: {intent, ticker, period, tickers}
-  intent "chart"    -> render a candlestick chart (ticker + period)
-  intent "evaluate" -> run portfolio evaluation (tickers = relevant subset)
-  intent "other"    -> general/unsupported
+Uses a ConversationState object (not raw history) for continuity — ~30 tokens instead
+of hundreds. The static system prompt is cacheable; only the state + message are dynamic.
+
+Intents:
+  chart    → render a candlestick chart
+  evaluate → run full evaluation agent (market data + analyst ratings + candle patterns)
+  answer   → informational question, answer agent with live tools
+  analyst  → question about a followed analyst by name
+  other    → greetings / off-topic
 """
 import json
 import re
@@ -17,36 +21,79 @@ logger = logging.getLogger(__name__)
 
 VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
 
-ROUTER_PROMPT = """You are StockChat's request router. Classify the user's LATEST message
-using the conversation so far, and extract entities.
+# ── STATIC (cacheable) ────────────────────────────────────────────────────────
+ROUTER_SYSTEM = """You are StockChat's intent router. Classify the user's message and extract entities.
 
-Respond with ONLY valid JSON (no markdown):
+Output ONLY valid JSON, no markdown:
 {{
-  "intent": "chart" | "evaluate" | "answer" | "other",
-  "ticker": "<single stock ticker for a chart request, else null>",
+  "intent": "portfolio_summary" | "chart" | "evaluate" | "answer" | "analyst" | "other",
+  "ticker": "<ticker for chart, else null>",
   "period": "1mo" | "3mo" | "6mo" | "1y" | "2y" | "5y" | "ytd" | "max",
-  "tickers": ["<portfolio tickers relevant to an evaluate request>"]
+  "tickers": ["<tickers for evaluate>"],
+  "focus_ticker": "<resolved ticker when user says it/that/same, else null>"
 }}
 
-Rules:
-- A request to see a chart / candles / candlestick / price action / "how is X trading" => intent "chart".
-- Resolve company names to ticker symbols (Apple->AAPL, Nvidia->NVDA, Microsoft->MSFT).
-- Map timeframes to a period: "3 months"->"3mo", "last year"/"1 year"->"1y", "six months"->"6mo",
-  "year to date"->"ytd". If no timeframe is given, use "6mo".
-- IMPORTANT continuity: if the latest message lacks a ticker but the recent conversation was about
-  a specific stock, infer that ticker (e.g. earlier about NVDA, now "show its 3 month chart" -> NVDA).
-- Asking whether to hold/sell/buy, giving market context/news, OR simply asking about / sharing
-  thoughts on a stock ("what about X", "thoughts on X", "how about X", "tell me about X") =>
-  intent "evaluate". Set "tickers" to ONLY the specific stocks the user names or clearly refers to
-  (resolve company names to tickers). Do NOT add tickers the user didn't mention. Use the full
-  portfolio ONLY when the user explicitly asks about their whole portfolio ("my portfolio",
-  "all my stocks", "everything").
-- Informational / explanatory questions that want an explanation rather than a buy/sell/hold call
-  ("summarize this video", "what did the analyst say", "what is a doji", "what's NVDA's P/E",
-  "explain X") => intent "answer".
-- Only greetings or clearly off-topic messages => intent "other".
+── INTENT DEFINITIONS + EXAMPLES ──────────────────────────────────────────────
 
-The user's portfolio tickers: {portfolio}"""
+PORTFOLIO_SUMMARY — user asks how their portfolio is doing overall today (P&L, gains/losses).
+  "how is my portfolio doing today?"    → intent=portfolio_summary
+  "show me my P&L"                      → intent=portfolio_summary
+  "how much am I up/down today?"        → intent=portfolio_summary
+  "what's my total gain/loss?"          → intent=portfolio_summary
+  "portfolio performance"               → intent=portfolio_summary
+
+CHART — user wants to see a price chart. Extract ticker + period.
+  "show me NVDA 3 month chart"          → intent=chart, ticker=NVDA, period=3mo
+  "AAPL candles last year"              → intent=chart, ticker=AAPL, period=1y
+  "how is Tesla trading"                → intent=chart, ticker=TSLA, period=6mo
+  "show its chart" [focus=NVDA]         → intent=chart, ticker=NVDA, period=6mo (use last_period if set)
+  "same timeframe" [last_period=3mo]    → period=3mo
+
+EVALUATE — user wants a buy/hold/sell stance. Run the full evaluation agent.
+  "should I hold NVDA?"                 → intent=evaluate, tickers=[NVDA]
+  "evaluate Apple"                      → intent=evaluate, tickers=[AAPL]
+  "what do you think about Microsoft?"  → intent=evaluate, tickers=[MSFT]
+  "should I hold it?" [focus=TSLA]      → intent=evaluate, tickers=[TSLA]
+  "evaluate my portfolio"               → intent=evaluate, tickers=ALL_PORTFOLIO
+  "based on this video [url] eval AAPL" → intent=evaluate, tickers=[AAPL]
+  "what about it?" [focus=NVDA]         → intent=evaluate, tickers=[NVDA]
+
+ANSWER — user wants information or explanation, no buy/sell stance needed.
+  "what is a doji?"                     → intent=answer
+  "what's NVDA's P/E ratio?"            → intent=answer
+  "summarize this video https://..."    → intent=answer
+  "explain RSI to me"                   → intent=answer
+  "what does head and shoulders mean?"  → intent=answer
+
+ANALYST — user asks about a followed analyst by name or says "my analyst".
+  "what did SRxTrades say?"             → intent=analyst
+  "summarize my analyst"                → intent=analyst
+  "what strategies does SRxTrades use?" → intent=analyst
+  "what did they say about NVDA?" [focus_analyst=SRxTrades] → intent=analyst, tickers=[NVDA]
+
+OTHER — greetings, off-topic only.
+  "hello", "thanks", "what's the weather" → intent=other
+
+── CONTINUITY RULES ────────────────────────────────────────────────────────────
+Use the conversation state to resolve references without asking the user:
+  "it" / "that stock" / "same one" / "the stock" → use state.focus_ticker as ticker/tickers
+  "my analyst" / "they" / "them"                 → intent=analyst (focus_analyst is known)
+  "same period" / "same timeframe"               → use state.last_period
+  "the other one" / "compare"                    → check state.recent_tickers
+
+── TIE-BREAKERS ────────────────────────────────────────────────────────────────
+  Question has a URL + "evaluate" → evaluate (not answer)
+  "what about X?" → evaluate (opinion/stance wanted)
+  "what is X's P/E?" → answer (fact wanted, no stance)
+  User says "my portfolio" / "everything" / "all my stocks" → evaluate, tickers=ALL_PORTFOLIO
+  Analyst name mentioned + asking what they said → analyst (not answer)
+  Ambiguous with no stock mentioned and no focus_ticker → other
+
+── TICKER RESOLUTION ───────────────────────────────────────────────────────────
+  Apple → AAPL, Nvidia / NVDA → NVDA, Microsoft → MSFT, Tesla → TSLA,
+  Google / Alphabet → GOOGL, Amazon → AMZN, Meta → META, Netflix → NFLX
+
+Portfolio tickers (use ALL of these when user says "my portfolio"): {portfolio}"""
 
 
 def _extract_json(text: str) -> dict:
@@ -57,28 +104,61 @@ def _extract_json(text: str) -> dict:
     return json.loads(m.group() if m else text)
 
 
-def route(llm: BaseChatModel, message: str, history: list[dict], portfolio_tickers: list[str]) -> dict:
-    convo = "\n".join(f"{h.get('role')}: {h.get('text')}" for h in history[-6:])
+def route(
+    llm: BaseChatModel,
+    message: str,
+    state: dict,
+    portfolio_tickers: list[str],
+) -> dict:
+    """
+    Classify a message and extract entities.
+
+    state: ConversationState dict from the frontend:
+      { focus_ticker, focus_analyst, last_intent, last_period,
+        recent_tickers, last_youtube_url }
+    """
+    state_summary = (
+        f"focus_ticker={state.get('focus_ticker') or 'none'}, "
+        f"focus_analyst={state.get('focus_analyst') or 'none'}, "
+        f"last_intent={state.get('last_intent') or 'none'}, "
+        f"last_period={state.get('last_period') or '6mo'}, "
+        f"recent_tickers={state.get('recent_tickers') or []}"
+    )
+
     try:
         resp = llm.invoke([
-            SystemMessage(content=ROUTER_PROMPT.format(portfolio=", ".join(portfolio_tickers) or "(none)")),
-            HumanMessage(content=f"Conversation so far:\n{convo or '(start)'}\n\nLatest message: {message}"),
+            SystemMessage(content=ROUTER_SYSTEM.format(
+                portfolio=", ".join(portfolio_tickers) or "(none)"
+            )),
+            HumanMessage(content=f"Conversation state: {state_summary}\nMessage: {message}"),
         ])
         data = _extract_json(resp.content)
     except Exception as e:
         logger.error("Router failed, defaulting to evaluate: %s", e)
         return {"intent": "evaluate", "ticker": None, "period": "6mo", "tickers": portfolio_tickers}
 
-    intent = data.get("intent") if data.get("intent") in ("chart", "evaluate", "answer", "other") else "answer"
+    intent = data.get("intent") if data.get("intent") in ("portfolio_summary", "chart", "evaluate", "answer", "analyst", "other") else "answer"
     period = data.get("period") if data.get("period") in VALID_PERIODS else "6mo"
-    ticker = data.get("ticker") or None
-    if ticker:
-        ticker = str(ticker).upper().strip()
+    ticker = (str(data["ticker"]).upper().strip() if data.get("ticker") else None)
     tickers = [str(t).upper() for t in (data.get("tickers") or [])]
+    focus_ticker = (str(data["focus_ticker"]).upper().strip() if data.get("focus_ticker") else None)
 
-    # Safety net: if it referenced specific stocks, evaluate them rather than punting to "other".
-    if intent == "other" and tickers:
+    # Safety: if "other" but stocks were mentioned, treat as evaluate
+    if intent == "other" and (ticker or tickers):
         intent = "evaluate"
 
-    logger.info("Router | intent=%s ticker=%s period=%s tickers=%s", intent, ticker, period, tickers)
-    return {"intent": intent, "ticker": ticker, "period": period, "tickers": tickers}
+    # Safety: if evaluate with no tickers but we have a focus_ticker, use it
+    if intent == "evaluate" and not tickers and state.get("focus_ticker"):
+        tickers = [state["focus_ticker"]]
+
+    logger.info(
+        "Router | intent=%s ticker=%s period=%s tickers=%s focus=%s",
+        intent, ticker, period, tickers, focus_ticker,
+    )
+    return {
+        "intent": intent,
+        "ticker": ticker,
+        "period": period,
+        "tickers": tickers,
+        "focus_ticker": focus_ticker,
+    }
