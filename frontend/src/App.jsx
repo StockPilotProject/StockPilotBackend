@@ -3,6 +3,7 @@ import { ThemeProvider } from "./context/ThemeContext";
 import { PortfolioProvider } from "./context/PortfolioContext";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import Sidebar from "./components/Sidebar";
+import OnboardingTour from "./components/OnboardingTour";
 import ChatPage from "./pages/ChatPage";
 import DashboardPage from "./pages/DashboardPage";
 import AnalystsPage from "./pages/AnalystsPage";
@@ -14,6 +15,7 @@ function Layout({ children }) {
     <div className="flex h-screen overflow-hidden bg-gradient-to-tr from-slate-950 via-slate-900 to-emerald-950 text-slate-100 antialiased p-4 gap-4">
       <Sidebar />
       <main className="flex-1 flex flex-col overflow-hidden">{children}</main>
+      <OnboardingTour />
     </div>
   );
 }

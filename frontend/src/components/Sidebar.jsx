@@ -31,7 +31,13 @@ export default function Sidebar() {
   const [expanded, setExpanded] = useState(false);
 
   const name = user?.user_metadata?.full_name || user?.email || "User";
-  const initials = name.split(" ").map(s => s[0]).join("").toUpperCase().slice(0, 2);
+  // First + last name initials (falls back to first two chars for single-word / email).
+  const parts = name.trim().split(/\s+/);
+  const initials = (
+    parts.length > 1
+      ? parts[0][0] + parts[parts.length - 1][0]
+      : name.slice(0, 2)
+  ).toUpperCase();
 
   return (
     <aside
@@ -70,6 +76,7 @@ export default function Sidebar() {
             <NavLink
               key={to}
               to={to}
+              data-tour={to === "/analysts" ? "analysts" : undefined}
               className={({ isActive }) =>
                 `w-full flex items-center gap-4 p-3 rounded-xl transition-all duration-200 cursor-pointer border ${
                   isActive

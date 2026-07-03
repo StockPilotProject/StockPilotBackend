@@ -25,11 +25,37 @@ export function AuthProvider({ children }) {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  async function signInWithGoogle() {
-    await supabase.auth.signInWithOAuth({
-      provider: "google",
+  function signInWithOAuth(provider) {
+    return supabase.auth.signInWithOAuth({
+      provider,
       options: { redirectTo: window.location.origin },
     });
+  }
+
+  const signInWithGoogle = () => signInWithOAuth("google");
+
+  // Email/password — the password goes straight to Supabase Auth (GoTrue),
+  // which bcrypt-hashes it server-side. It never touches our backend and is
+  // never stored or visible in plaintext.
+  async function signUpWithEmail(email, password, fullName) {
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: window.location.origin,
+        // Stored on user_metadata.full_name — same field Google populates, so
+        // the sidebar greeting and avatar initials work for email users too.
+        data: fullName ? { full_name: fullName } : undefined,
+      },
+    });
+    // When email confirmation is on, a session is null until the user confirms.
+    const needsConfirmation = !error && !data.session;
+    return { error, needsConfirmation };
+  }
+
+  async function signInWithEmail(email, password) {
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    return { error };
   }
 
   async function signOut() {
@@ -38,7 +64,15 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ session, user, loading, signInWithGoogle, signOut }}
+      value={{
+        session,
+        user,
+        loading,
+        signInWithGoogle,
+        signUpWithEmail,
+        signInWithEmail,
+        signOut,
+      }}
     >
       {children}
     </AuthContext.Provider>
