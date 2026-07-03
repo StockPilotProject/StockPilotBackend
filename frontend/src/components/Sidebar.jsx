@@ -1,138 +1,116 @@
+import { useState } from "react";
 import { NavLink } from "react-router-dom";
-import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
+import Logo from "./Logo";
 
 const NAV = [
   {
     to: "/chat",
     label: "Chat",
-    icon: (
-      <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-3 3v-3z" />
-      </svg>
-    ),
+    icon: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z",
   },
   {
     to: "/dashboard",
     label: "Dashboard",
-    icon: (
-      <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-      </svg>
-    ),
+    icon: "M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z",
   },
   {
     to: "/analysts",
     label: "Analysts",
-    icon: (
-      <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
-      </svg>
-    ),
+    icon: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z",
   },
   {
     to: "/brokers",
     label: "Brokers",
-    icon: (
-      <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11m16-11v11M8 14v3m4-3v3m4-3v3" />
-      </svg>
-    ),
+    icon: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10h3v-4H9v4z",
   },
 ];
 
 export default function Sidebar() {
-  const { dark, toggle } = useTheme();
   const { user, signOut } = useAuth();
+  const [expanded, setExpanded] = useState(false);
+
+  const name = user?.user_metadata?.full_name || user?.email || "User";
+  const initials = name.split(" ").map(s => s[0]).join("").toUpperCase().slice(0, 2);
 
   return (
-    <aside className="w-16 md:w-56 flex-shrink-0 flex flex-col h-screen bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800">
-      {/* Logo */}
-      <div className="px-4 py-5 flex items-center gap-3">
-        <div className="w-8 h-8 bg-blue-600 rounded-xl flex items-center justify-center flex-shrink-0">
-          <span className="text-white text-xs font-bold">SC</span>
-        </div>
-        <span className="hidden md:block font-semibold text-gray-900 dark:text-white text-sm tracking-tight">
-          StockChat
-        </span>
-      </div>
-
-      <div className="px-3 mb-2 hidden md:block">
-        <span className="text-[10px] font-semibold uppercase tracking-widest text-gray-400 dark:text-gray-500">
-          Menu
-        </span>
-      </div>
-
-      {/* Nav */}
-      <nav className="flex-1 px-2 space-y-1">
-        {NAV.map(({ to, label, icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            className={({ isActive }) =>
-              `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                isActive
-                  ? "bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400"
-                  : "text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white"
-              }`
-            }
-          >
-            {icon}
-            <span className="hidden md:block">{label}</span>
-          </NavLink>
-        ))}
-      </nav>
-
-      {/* Dark mode toggle */}
-      <div className="px-2">
-        <button
-          onClick={toggle}
-          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white transition-colors"
+    <aside
+      className={`relative h-full flex flex-col justify-between p-4 rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 shadow-2xl transition-all duration-300 ease-out z-20 ${
+        expanded ? "w-64" : "w-20"
+      }`}
+    >
+      {/* Chevron toggle — right edge center */}
+      <button
+        onClick={() => setExpanded(v => !v)}
+        className="absolute -right-3 top-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-slate-900/80 border border-white/20 flex items-center justify-center text-slate-400 hover:text-emerald-400 transition-colors shadow-lg z-30"
+        aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"}
+      >
+        <svg
+          className={`h-3.5 w-3.5 transition-transform duration-300 ${expanded ? "rotate-180" : ""}`}
+          fill="none" viewBox="0 0 24 24" stroke="currentColor"
         >
-          {dark ? (
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707M17.657 17.657l-.707-.707M6.343 6.343l-.707-.707M12 5a7 7 0 100 14A7 7 0 0012 5z" />
-            </svg>
-          ) : (
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
-            </svg>
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M9 5l7 7-7 7" />
+        </svg>
+      </button>
+
+      <div className="flex flex-col gap-8">
+        {/* Logo */}
+        <div className="flex items-center gap-4 px-2">
+          <Logo size={40} />
+          {expanded && (
+            <span className="font-bold text-lg tracking-wide text-white">
+              StockPilot
+            </span>
           )}
-          <span className="hidden md:block">{dark ? "Light mode" : "Dark mode"}</span>
-        </button>
+        </div>
+
+        {/* Nav */}
+        <nav className="flex flex-col gap-2">
+          {NAV.map(({ to, label, icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              className={({ isActive }) =>
+                `w-full flex items-center gap-4 p-3 rounded-xl transition-all duration-200 cursor-pointer border ${
+                  isActive
+                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400 font-semibold shadow-lg shadow-emerald-500/5"
+                    : "bg-transparent border-transparent text-slate-400 hover:text-white hover:bg-white/5"
+                }`
+              }
+            >
+              <svg className="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d={icon} />
+              </svg>
+              {expanded && <span className="text-sm tracking-wide">{label}</span>}
+            </NavLink>
+          ))}
+        </nav>
       </div>
 
-      {/* User + sign out */}
-      <div className="px-2 pb-6 pt-2 mt-2 border-t border-gray-100 dark:border-gray-800">
-        <div className="flex items-center gap-3 px-3 py-2">
-          {user?.user_metadata?.avatar_url ? (
-            <img
-              src={user.user_metadata.avatar_url}
-              alt=""
-              className="w-7 h-7 rounded-full flex-shrink-0"
-            />
-          ) : (
-            <div className="w-7 h-7 rounded-full bg-gray-200 dark:bg-gray-700 flex items-center justify-center flex-shrink-0">
-              <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                {(user?.email || "?")[0].toUpperCase()}
-              </span>
-            </div>
-          )}
-          <div className="hidden md:block min-w-0 flex-1">
-            <p className="text-xs font-medium text-gray-700 dark:text-gray-300 truncate">
-              {user?.user_metadata?.full_name || user?.email}
-            </p>
+      {/* User footer */}
+      <div className="flex items-center gap-3 p-2 rounded-xl bg-white/5 border border-white/5 overflow-hidden">
+        {user?.user_metadata?.avatar_url ? (
+          <img
+            src={user.user_metadata.avatar_url}
+            alt={name}
+            className="h-9 w-9 shrink-0 rounded-lg object-cover border border-white/20 shadow-md"
+          />
+        ) : (
+          <div className="h-9 w-9 shrink-0 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-xs font-bold text-slate-300">
+            {initials}
           </div>
-          <button
-            onClick={signOut}
-            title="Sign out"
-            className="hidden md:block text-gray-400 dark:text-gray-500 hover:text-red-400 transition-colors"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-          </button>
-        </div>
+        )}
+        {expanded && (
+          <div className="flex flex-col overflow-hidden flex-1 min-w-0">
+            <span className="text-xs font-bold whitespace-nowrap text-slate-200 truncate">{name}</span>
+            <button
+              onClick={signOut}
+              className="text-[10px] text-slate-400 hover:text-rose-400 transition-colors text-left tracking-wider"
+            >
+              Sign out
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -6,18 +6,16 @@ function ConnectedIndicator({ broker }) {
   return (
     <Link
       to="/brokers"
-      className="flex items-center gap-2 px-4 py-2.5 border-b border-gray-200 dark:border-gray-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 transition-colors"
+      className="flex items-center gap-2 px-4 py-2.5 border-b border-white/5 bg-emerald-500/10 hover:bg-emerald-500/15 transition-colors"
     >
-      <span className="w-2 h-2 rounded-full bg-green-500" />
-      <span className="text-xs font-medium text-gray-700 dark:text-gray-200 capitalize">
-        Synced from {broker}
-      </span>
-      <span className="text-[10px] text-gray-400 dark:text-gray-500 ml-auto">Manage →</span>
+      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50" />
+      <span className="text-xs font-medium capitalize text-slate-200">Synced from {broker}</span>
+      <span className="text-[10px] text-slate-400 ml-auto">Manage →</span>
     </Link>
   );
 }
 
-export default function PortfolioPanel() {
+export default function PortfolioPanel({ onCollapse }) {
   const { holdings, loading, addHolding, removeHolding, isConnected, connectedBroker } = usePortfolio();
   const [ticker, setTicker] = useState("");
   const [shares, setShares] = useState("");
@@ -34,9 +32,7 @@ export default function PortfolioPanel() {
         shares: parseFloat(shares),
         avg_cost: avgCost ? parseFloat(avgCost) : null,
       });
-      setTicker("");
-      setShares("");
-      setAvgCost("");
+      setTicker(""); setShares(""); setAvgCost("");
     } catch (err) {
       console.error("[portfolio] add failed", err);
     } finally {
@@ -44,22 +40,43 @@ export default function PortfolioPanel() {
     }
   }
 
+  const inputCls = "w-full bg-slate-950/40 border border-white/10 rounded-xl p-2.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition-all font-mono tracking-wider";
+
   return (
     <div className="flex flex-col h-full">
-      <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800">
-        <h2 className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-widest">
-          Portfolio
-        </h2>
+      {/* Header */}
+      <div className="flex justify-between items-center px-4 py-3.5 border-b border-white/5">
+        <h3 className="text-xs font-bold uppercase tracking-widest text-emerald-400/70">Portfolio Track</h3>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] bg-emerald-500/10 text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-500/20 font-mono">
+            {holdings.length} ASSETS
+          </span>
+          {/* Collapse button */}
+          <button
+            onClick={onCollapse}
+            className="w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-white/5 transition-all"
+            title="Collapse panel"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {isConnected && <ConnectedIndicator broker={connectedBroker.broker} />}
 
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
+      {/* Holdings */}
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
         {loading ? (
-          <p className="text-xs text-gray-400 dark:text-gray-500 mt-2">Loading…</p>
+          <div className="space-y-2.5 mt-1">
+            {[1, 2, 3].map(i => (
+              <div key={i} className="h-14 rounded-xl animate-pulse bg-white/5" />
+            ))}
+          </div>
         ) : holdings.length === 0 ? (
-          <p className="text-xs text-gray-400 dark:text-gray-500 mt-2">
-            {isConnected ? "No holdings synced from broker." : "No holdings yet. Add stocks below."}
+          <p className="text-xs mt-3 px-1 text-slate-400 leading-relaxed">
+            {isConnected ? "No holdings synced from broker." : "No holdings yet.\nAdd stocks below."}
           </p>
         ) : (
           holdings.map((h) => {
@@ -68,32 +85,28 @@ export default function PortfolioPanel() {
             return (
               <div
                 key={`${h.source || "manual"}:${h.ticker}`}
-                className="flex items-center justify-between bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2"
+                className="group/card flex justify-between items-center p-3.5 rounded-xl bg-white/5 border border-white/10 hover:border-emerald-500/30 hover:bg-emerald-500/5 transition-all duration-200 shadow-md relative overflow-hidden"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-semibold text-gray-900 dark:text-white text-sm">{h.ticker}</span>
-                    {isManual ? (
-                      <span className="text-[9px] uppercase tracking-wide font-semibold px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-300">
-                        Manual
-                      </span>
-                    ) : (
-                      <span className="text-[9px] uppercase tracking-wide font-semibold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400">
-                        {brokerName}
-                      </span>
-                    )}
+                <div className="absolute inset-0 bg-gradient-to-r from-emerald-500/0 to-emerald-500/5 opacity-0 group-hover/card:opacity-100 transition-opacity pointer-events-none" />
+                <div className="flex flex-col gap-1 relative z-10 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-extrabold text-sm tracking-wider text-white">{h.ticker}</span>
+                    <span className={`text-[9px] px-1.5 py-0.5 rounded-md font-mono tracking-widest border ${
+                      isManual
+                        ? "bg-slate-400/10 text-slate-400 border-slate-400/20"
+                        : "bg-emerald-400/10 text-emerald-300 border-emerald-400/20"
+                    }`}>
+                      {isManual ? "MANUAL" : brokerName?.toUpperCase()}
+                    </span>
                   </div>
-                  <div>
-                    <span className="text-xs text-gray-500 dark:text-gray-400">{h.shares} shares</span>
-                    {h.avg_cost && (
-                      <span className="text-xs text-gray-400 dark:text-gray-500 ml-1">@ ${h.avg_cost}</span>
-                    )}
-                  </div>
+                  <span className="text-xs text-slate-400 font-medium">
+                    {h.shares} shares{h.avg_cost ? <> @ <span className="text-emerald-400 font-mono font-semibold">${h.avg_cost}</span></> : ""}
+                  </span>
                 </div>
                 {isManual && (
                   <button
                     onClick={() => removeHolding(h.ticker)}
-                    className="text-gray-300 dark:text-gray-600 hover:text-red-400 text-lg leading-none ml-2 transition-colors"
+                    className="h-6 w-6 rounded-md flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover/card:opacity-100 transition-all duration-150 z-10 text-xl leading-none"
                   >
                     ×
                   </button>
@@ -105,43 +118,43 @@ export default function PortfolioPanel() {
       </div>
 
       {isConnected && (
-        <p className="px-4 pt-2 text-[11px] text-gray-400 dark:text-gray-500">
-          Synced from your broker. You can still add manual holdings below.
-        </p>
+        <p className="px-4 text-[11px] text-slate-400 pb-1">Synced from broker. Add manual holdings below.</p>
       )}
-      <form onSubmit={handleAdd} className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 space-y-2">
+
+      {/* Add form */}
+      <div className="pt-3 px-3 pb-3 border-t border-white/10 flex flex-col gap-2">
+        <input
+          className={inputCls}
+          placeholder="Ticker (e.g. AAPL)"
+          value={ticker}
+          onChange={e => setTicker(e.target.value)}
+        />
+        <div className="grid grid-cols-2 gap-2">
           <input
-            className="w-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400"
-            placeholder="Ticker (e.g. AAPL)"
-            value={ticker}
-            onChange={(e) => setTicker(e.target.value)}
+            className={inputCls}
+            placeholder="Shares"
+            type="number"
+            min="0"
+            value={shares}
+            onChange={e => setShares(e.target.value)}
           />
-          <div className="flex gap-2">
-            <input
-              className="w-1/2 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400"
-              placeholder="Shares"
-              type="number"
-              min="0"
-              value={shares}
-              onChange={(e) => setShares(e.target.value)}
-            />
-            <input
-              className="w-1/2 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400"
-              placeholder="Avg cost $"
-              type="number"
-              min="0"
-              value={avgCost}
-              onChange={(e) => setAvgCost(e.target.value)}
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-xl px-4 py-2 transition-colors"
-          >
-            {saving ? "Adding…" : "Add Stock"}
-          </button>
-        </form>
+          <input
+            className={inputCls}
+            placeholder="Avg cost $"
+            type="number"
+            min="0"
+            value={avgCost}
+            onChange={e => setAvgCost(e.target.value)}
+          />
+        </div>
+        <button
+          onClick={handleAdd}
+          disabled={saving || !ticker || !shares}
+          className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-bold text-xs tracking-wider shadow-lg shadow-emerald-500/10 active:scale-[0.99] transition-all"
+        >
+          {saving ? "Adding…" : "Add Stock"}
+        </button>
+      </div>
     </div>
   );
 }

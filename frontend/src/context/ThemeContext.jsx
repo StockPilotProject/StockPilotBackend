@@ -4,7 +4,7 @@ const ThemeContext = createContext();
 
 export function ThemeProvider({ children }) {
   const [dark, setDark] = useState(
-    () => localStorage.getItem("sc-theme") === "dark"
+    () => localStorage.getItem("sc-theme") !== "light"
   );
 
   useEffect(() => {

@@ -2,8 +2,190 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Geist Sans */
+@font-face {
+  font-family: 'Geist Sans';
+  src: url('/fonts/geist-sans/Geist-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Geist Sans';
+  src: url('/fonts/geist-sans/Geist-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Geist Sans';
+  src: url('/fonts/geist-sans/Geist-SemiBold.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Geist Sans';
+  src: url('/fonts/geist-sans/Geist-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Geist Mono */
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('/fonts/geist-mono/GeistMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('/fonts/geist-mono/GeistMono-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Design tokens */
+:root {
+  /* Background: deep forest teal-green — matches reference */
+  --bg:            #071510;
+  --bg-gradient:
+    radial-gradient(ellipse 65% 70% at 25% 45%, #0e3022 0%, transparent 60%),
+    radial-gradient(ellipse 45% 40% at 75% 15%, #0a2318 0%, transparent 50%),
+    radial-gradient(ellipse 35% 30% at 80% 85%, #061209 0%, transparent 45%),
+    linear-gradient(145deg, #0a1c14 0%, #071510 50%, #060e0b 100%);
+
+  /* Glass: white-tinted translucent layers */
+  --glass:             rgba(255, 255, 255, 0.06);
+  --glass-hover:       rgba(255, 255, 255, 0.09);
+  --glass-border:      rgba(255, 255, 255, 0.10);
+  --glass-border-top:  rgba(255, 255, 255, 0.20);
+  --glass-shadow:      0 8px 32px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.12);
+  --glass-shadow-lg:   0 20px 60px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.14);
+
+  /* Panel (sidebar / heavy surfaces) */
+  --panel:         rgba(10, 22, 16, 0.80);
+  --panel-border:  rgba(255, 255, 255, 0.08);
+
+  /* Ink */
+  --text:          #ddeee8;
+  --text-muted:    #cbd5e1; /* slate-300 — readable secondary/body */
+  --text-faint:    #94a3b8; /* slate-400 — meta/labels, AA floor */
+
+  /* Accent — bright teal-emerald */
+  --accent:        #2dd4aa;
+  --accent-dim:    rgba(45, 212, 170, 0.13);
+  --accent-glow:   0 0 24px rgba(45, 212, 170, 0.30);
+
+  /* Semantic */
+  --positive:      #4ade80;
+  --positive-dim:  rgba(74, 222, 128, 0.10);
+  --negative:      #f87171;
+  --negative-dim:  rgba(248, 113, 113, 0.10);
+  --warning:       #fbbf24;
+  --warning-dim:   rgba(251, 191, 36, 0.10);
+
+  --border:        rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.04);
+}
+
+/* Base resets */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+}
+
 body {
   margin: 0;
-  font-family: Inter, system-ui, sans-serif;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Geist Sans', ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Glass card — layered translucent surface */
+.glass-card {
+  background: var(--glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-border-top);
+  box-shadow: var(--glass-shadow);
+}
+
+.glass-card:hover {
+  background: var(--glass-hover);
+  border-color: rgba(255,255,255,0.13);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.glass-card-lg {
+  background: rgba(255,255,255,0.07);
+  backdrop-filter: blur(32px) saturate(200%);
+  -webkit-backdrop-filter: blur(32px) saturate(200%);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-border-top);
+  box-shadow: var(--glass-shadow-lg);
+}
+
+/* Panel — sidebar and heavy surfaces */
+.glass-panel {
+  background: var(--panel);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border-right: 1px solid var(--panel-border);
+}
+
+/* Inner surface — cards inside glass panels */
+.glass-inner {
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.07);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Scrollbar — minimal */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+
+/* Glass utility */
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--glass-border);
+}
+
+/* Focus */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Thinking dots — smooth pulse (replaces dated bounce) */
+@keyframes pulse-dot {
+  0%, 100% { opacity: 0.3; transform: translateY(0); }
+  50%      { opacity: 1;   transform: translateY(-2px); }
+}
+.pulse-dot {
+  animation: pulse-dot 1.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -1,29 +1,26 @@
 import { useAuth } from "../context/AuthContext";
+import Logo from "../components/Logo";
 
 export default function LoginPage() {
   const { signInWithGoogle } = useAuth();
 
   return (
-    <div className="h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950 px-4">
+    <div className="h-screen flex items-center justify-center bg-gradient-to-tr from-slate-950 via-slate-900 to-emerald-950 px-4">
       <div className="w-full max-w-sm">
-        {/* Logo */}
         <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 bg-blue-600 rounded-2xl flex items-center justify-center mb-4">
-            <span className="text-white text-lg font-bold">SC</span>
-          </div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">StockChat</h1>
-          <p className="text-sm text-gray-400 dark:text-gray-500 mt-1 text-center">
+          <Logo size={56} className="mb-4" />
+          <h1 className="text-2xl font-bold text-white tracking-tight">StockPilot</h1>
+          <p className="text-sm text-slate-300 mt-2 text-center max-w-xs leading-relaxed">
             AI portfolio evaluation from the analysts you follow
           </p>
         </div>
 
-        {/* Card */}
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-6 shadow-sm">
+        <div className="rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 shadow-2xl p-6">
           <button
             onClick={signInWithGoogle}
-            className="w-full flex items-center justify-center gap-3 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 font-medium rounded-xl px-4 py-3 transition-colors"
+            className="w-full flex items-center justify-center gap-3 bg-white/5 border border-white/10 hover:border-emerald-500/30 hover:bg-emerald-500/5 text-slate-200 font-medium text-sm rounded-xl px-4 py-3 transition-all duration-200"
           >
-            <svg className="w-5 h-5" viewBox="0 0 24 24">
+            <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
               <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
               <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
               <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" />
@@ -31,9 +28,8 @@ export default function LoginPage() {
             </svg>
             Continue with Google
           </button>
-
-          <p className="text-xs text-gray-400 dark:text-gray-500 text-center mt-4">
-            By continuing you agree this is an informational tool and not financial advice.
+          <p className="text-xs text-center mt-4 text-slate-400">
+            Informational tool only · not financial advice
           </p>
         </div>
       </div>

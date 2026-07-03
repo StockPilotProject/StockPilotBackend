@@ -184,7 +184,7 @@ export default function AnalystsPage() {
         <div>
           <h1 className="text-xl font-bold text-gray-900 dark:text-white">Analysts</h1>
           <p className="text-sm text-gray-400 dark:text-gray-500 mt-1">
-            StockChat monitors their YouTube channels daily and extracts facts + strategies into your knowledge base.
+            StockPilot monitors their YouTube channels daily and extracts facts + strategies into your knowledge base.
           </p>
         </div>
         {analysts.some((a) => a.platform === "youtube") && (

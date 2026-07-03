@@ -1,12 +1,12 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { usePortfolio } from "../context/PortfolioContext";
 import PortfolioPanel from "../components/PortfolioPanel";
 import ChatPanel from "../components/ChatPanel";
 
 export default function ChatPage() {
   const { holdings } = usePortfolio();
+  const [panelOpen, setPanelOpen] = useState(true);
 
-  // Clean up the ?broker=connected|error param after returning from OAuth.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.has("broker")) {
@@ -15,16 +15,18 @@ export default function ChatPage() {
   }, []);
 
   return (
-    <div className="flex h-screen overflow-hidden">
-      {/* Portfolio sidebar */}
-      <div className="w-72 flex-shrink-0 border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex flex-col">
-        <PortfolioPanel />
-      </div>
+    <div className="flex flex-1 h-full gap-4 overflow-hidden">
+      {/* Portfolio panel — collapsible glass card */}
+      {panelOpen && (
+        <section className="w-80 h-full flex flex-col rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 shadow-2xl z-10 overflow-hidden">
+          <PortfolioPanel onCollapse={() => setPanelOpen(false)} />
+        </section>
+      )}
 
-      {/* Chat */}
-      <div className="flex-1 flex flex-col bg-gray-50 dark:bg-gray-950 overflow-hidden">
-        <ChatPanel holdings={holdings} />
-      </div>
+      {/* Main chat canvas */}
+      <main className="flex-1 h-full flex flex-col rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 shadow-2xl overflow-hidden relative z-10">
+        <ChatPanel holdings={holdings} panelOpen={panelOpen} onOpenPanel={() => setPanelOpen(true)} />
+      </main>
     </div>
   );
 }

@@ -66,7 +66,7 @@ export default function RobinhoodConsentModal({ open, onCancel, onConfirm }) {
           <div className="rounded-xl bg-gray-50 dark:bg-gray-800/60 px-4 py-3">
             <p className="text-xs text-gray-500 dark:text-gray-400">
               You'll log in on <span className="font-medium text-gray-700 dark:text-gray-300">Robinhood's own site</span> —
-              your credentials never touch StockChat.
+              your credentials never touch StockPilot.
             </p>
           </div>
         </div>
