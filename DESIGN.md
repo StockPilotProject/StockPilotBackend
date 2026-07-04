@@ -161,7 +161,7 @@ column (`global` vs `user_id`) so per-user strategies become a flag-flip later, 
 - **Auth** — Supabase Google OAuth, protected routes, auto-profile creation trigger
 - **Database** — Supabase Postgres schema with Row Level Security: `profiles`, `holdings`, `analyst_sources`, `evaluations` (see `supabase/schema.sql`)
 
-- **Persistence** — portfolio (`holdings`), analysts (`analyst_sources`), and evaluation history (`evaluations`) all stored in Supabase Postgres, scoped per-user via RLS. Frontend reads/writes Supabase directly (`frontend/src/lib/db.js`); backend stays a stateless agent service.
+- **Persistence** — portfolio (`holdings`), analysts (`analyst_sources`), and evaluation history (`evaluations`) all stored in Supabase Postgres, scoped per-user via RLS. The frontend never queries Supabase data tables directly — all reads/writes go through the FastAPI backend (`app/store.py`, service-role client); Supabase is used client-side only for auth sessions.
 
 ### Not started
 - Phase 4 (Twitter/X), Phase 5 (Instagram), background analyst monitoring, notifications
