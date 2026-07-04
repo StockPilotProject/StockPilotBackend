@@ -10,6 +10,33 @@ _VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
 _VALID_INTERVALS = {"1d", "1wk", "1mo"}
 
 
+@router.get("/stock/search")
+def search_stocks(q: str, user_id: str = Depends(get_current_user_id)):
+    """Symbol/company-name autocomplete backed by Yahoo search.
+    Returns equities and ETFs only; used by the portfolio add form."""
+    q = q.strip()
+    if len(q) < 1:
+        return {"results": []}
+    try:
+        s = yf.Search(q, max_results=8)
+        quotes = s.quotes or []
+    except Exception as e:
+        logger.error("Stock search failed for %r: %s", q, e)
+        raise HTTPException(status_code=502, detail=f"Search error: {e}")
+
+    results = [
+        {
+            "symbol": item.get("symbol", "").upper(),
+            "name": item.get("shortname") or item.get("longname") or "",
+            "exchange": item.get("exchDisp", ""),
+            "type": item.get("quoteType", ""),
+        }
+        for item in quotes
+        if item.get("symbol") and item.get("quoteType") in ("EQUITY", "ETF")
+    ]
+    return {"results": results}
+
+
 @router.get("/stock/{ticker}/candles")
 def get_candles(
     ticker: str,

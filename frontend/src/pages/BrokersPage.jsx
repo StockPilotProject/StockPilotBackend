@@ -29,24 +29,24 @@ const BROKERS = [
 function ComingSoonModal({ broker, onClose }) {
   if (!broker) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60" onClick={onClose}>
       <div
-        className="w-full max-w-sm bg-white dark:bg-gray-900 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-800 p-6 text-center"
+        className="w-full max-w-sm bg-slate-900/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-6 text-center"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="w-12 h-12 mx-auto rounded-2xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center mb-4">
-          <svg className="w-6 h-6 text-gray-400" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mb-4">
+          <svg className="w-6 h-6 text-slate-400" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </div>
-        <h2 className="text-base font-semibold text-gray-900 dark:text-white mb-1">{broker} — coming soon</h2>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mb-5">
+        <h2 className="text-base font-semibold text-white mb-1">{broker} — coming soon</h2>
+        <p className="text-sm text-slate-400 mb-5">
           {broker} isn't available to connect yet. We're working on it — for now you can connect
           Robinhood or add holdings manually.
         </p>
         <button
           onClick={onClose}
-          className="w-full text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-4 py-2.5 transition-colors"
+          className="w-full text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl px-4 py-2.5 transition-colors"
         >
           Got it
         </button>
@@ -64,7 +64,9 @@ function BrokerCard({ broker, connectedBroker, onConnect, onRefresh, onDisconnec
     : null;
 
   return (
-    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 flex flex-col">
+    <div className={`bg-white/[0.05] border rounded-2xl p-5 flex flex-col transition-colors ${
+      broker.available ? "border-white/10 hover:border-emerald-500/20" : "border-white/5 opacity-70"
+    }`}>
       <div className="flex items-center gap-3 mb-3">
         <div
           className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0"
@@ -76,35 +78,35 @@ function BrokerCard({ broker, connectedBroker, onConnect, onRefresh, onDisconnec
         </div>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{broker.name}</h3>
-            {isConnected && <span className="w-2 h-2 rounded-full bg-green-500" />}
+            <h3 className="text-sm font-semibold text-white">{broker.name}</h3>
+            {isConnected && <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50" />}
             {!broker.available && (
-              <span className="text-[9px] uppercase tracking-wide font-semibold px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-700 text-gray-500 dark:text-gray-300">
+              <span className="text-[9px] uppercase tracking-wide font-semibold px-1.5 py-0.5 rounded bg-white/10 text-slate-400">
                 Soon
               </span>
             )}
           </div>
           {isConnected && last && (
-            <p className="text-[11px] text-gray-400 dark:text-gray-500">Last synced {last}</p>
+            <p className="text-[11px] text-slate-400">Last synced {last}</p>
           )}
         </div>
       </div>
 
-      <p className="text-xs text-gray-500 dark:text-gray-400 mb-4 flex-1">{broker.blurb}</p>
+      <p className="text-xs text-slate-400 mb-4 flex-1">{broker.blurb}</p>
 
       {isConnected ? (
         <div className="flex gap-2">
           <button
             onClick={onRefresh}
             disabled={busy}
-            className="flex-1 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg px-3 py-2 transition-colors"
+            className="flex-1 text-xs font-bold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 rounded-lg px-3 py-2 transition-colors"
           >
             {busy ? "Working…" : "Refresh"}
           </button>
           <button
             onClick={onDisconnect}
             disabled={busy}
-            className="text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:text-red-500 rounded-lg px-3 py-2 transition-colors"
+            className="text-xs font-medium border border-white/10 text-slate-400 hover:text-rose-400 hover:border-rose-500/30 rounded-lg px-3 py-2 transition-colors"
           >
             Disconnect
           </button>
@@ -115,8 +117,8 @@ function BrokerCard({ broker, connectedBroker, onConnect, onRefresh, onDisconnec
           disabled={busy}
           className={`w-full text-xs font-semibold rounded-lg px-3 py-2 transition disabled:opacity-50 ${
             broker.available
-              ? "text-white hover:brightness-95"
-              : "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400"
+              ? "text-white hover:brightness-110"
+              : "bg-white/5 text-slate-500 cursor-not-allowed"
           }`}
           style={broker.available ? { backgroundColor: broker.color } : undefined}
         >
@@ -153,9 +155,9 @@ export default function BrokersPage() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 bg-gray-50 dark:bg-gray-950">
-      <h1 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Stock Brokers</h1>
-      <p className="text-sm text-gray-400 dark:text-gray-500 mb-6">
+    <div className="flex-1 h-full overflow-y-auto rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 shadow-2xl p-6">
+      <h1 className="text-xl font-bold text-white mb-1">Stock Brokers</h1>
+      <p className="text-sm text-slate-400 mb-6">
         Connect a brokerage to sync your holdings. Connections are read-only — we never trade.
       </p>
 

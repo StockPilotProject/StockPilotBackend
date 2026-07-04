@@ -1,4 +1,15 @@
-import { apiSend } from "./lib/client";
+import { apiGet, apiSend } from "./lib/client";
+
+export async function searchStocks(query) {
+  const data = await apiGet(`/stock/search?q=${encodeURIComponent(query)}`);
+  return data.results;
+}
+
+export async function getAnalystDigest(analystName) {
+  const qs = analystName ? `?analyst=${encodeURIComponent(analystName)}` : "";
+  const data = await apiGet(`/analyst-digest${qs}`);
+  return data.analysts;
+}
 
 export async function routeMessage({ message, state }) {
   return apiSend("/route", "POST", { message, state: state || {} });

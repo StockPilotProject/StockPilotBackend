@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { usePortfolio } from "../context/PortfolioContext";
+import { searchStocks } from "../api";
 
 function ConnectedIndicator({ broker }) {
   return (
@@ -21,20 +22,65 @@ export default function PortfolioPanel({ onCollapse }) {
   const [shares, setShares] = useState("");
   const [avgCost, setAvgCost] = useState("");
   const [saving, setSaving] = useState(false);
+  const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [addError, setAddError] = useState(null);
+  // Set when the user picks from the dropdown — skips re-validation on submit.
+  const pickedRef = useRef(null);
+
+  // Debounced symbol/company-name search while typing.
+  useEffect(() => {
+    const q = ticker.trim();
+    if (!q || pickedRef.current === q.toUpperCase()) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      return;
+    }
+    const t = setTimeout(() => {
+      searchStocks(q)
+        .then((results) => {
+          setSuggestions(results);
+          setShowSuggestions(results.length > 0);
+        })
+        .catch(() => setSuggestions([]));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [ticker]);
+
+  function pickSuggestion(s) {
+    pickedRef.current = s.symbol;
+    setTicker(s.symbol);
+    setSuggestions([]);
+    setShowSuggestions(false);
+    setAddError(null);
+  }
 
   async function handleAdd(e) {
     e.preventDefault();
     if (!ticker || !shares) return;
     setSaving(true);
+    setAddError(null);
+    const symbol = ticker.toUpperCase().trim();
     try {
+      // Validate the ticker exists unless it was picked from the dropdown.
+      if (pickedRef.current !== symbol) {
+        const results = await searchStocks(symbol);
+        const exact = results.find((r) => r.symbol === symbol);
+        if (!exact) {
+          setAddError(`"${symbol}" doesn't match any listed stock or ETF. Pick one from the suggestions.`);
+          return;
+        }
+      }
       await addHolding({
-        ticker: ticker.toUpperCase().trim(),
+        ticker: symbol,
         shares: parseFloat(shares),
         avg_cost: avgCost ? parseFloat(avgCost) : null,
       });
       setTicker(""); setShares(""); setAvgCost("");
+      pickedRef.current = null;
     } catch (err) {
       console.error("[portfolio] add failed", err);
+      setAddError("Couldn't add the stock. Check the backend and try again.");
     } finally {
       setSaving(false);
     }
@@ -123,12 +169,36 @@ export default function PortfolioPanel({ onCollapse }) {
 
       {/* Add form */}
       <div className="pt-3 px-3 pb-3 border-t border-white/10 flex flex-col gap-2">
-        <input
-          className={inputCls}
-          placeholder="Ticker (e.g. AAPL)"
-          value={ticker}
-          onChange={e => setTicker(e.target.value)}
-        />
+        <div className="relative">
+          <input
+            className={inputCls}
+            placeholder="Ticker or company name"
+            value={ticker}
+            onChange={e => { setTicker(e.target.value); setAddError(null); }}
+            onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
+            onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
+          />
+          {showSuggestions && (
+            <ul className="absolute bottom-full left-0 right-0 mb-1.5 max-h-56 overflow-y-auto rounded-xl bg-slate-900/95 backdrop-blur-xl border border-white/10 shadow-2xl z-30">
+              {suggestions.map((s) => (
+                <li key={s.symbol}>
+                  <button
+                    type="button"
+                    onMouseDown={() => pickSuggestion(s)}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-emerald-500/10 transition-colors"
+                  >
+                    <span className="text-xs font-bold font-mono text-white shrink-0">{s.symbol}</span>
+                    <span className="text-xs text-slate-400 truncate flex-1">{s.name}</span>
+                    <span className="text-[9px] text-slate-500 uppercase shrink-0">{s.exchange}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        {addError && (
+          <p className="text-[11px] text-rose-400 leading-snug px-1">{addError}</p>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <input
             className={inputCls}

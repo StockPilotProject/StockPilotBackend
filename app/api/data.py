@@ -84,3 +84,52 @@ def remove_analyst(analyst_id: str, user_id: str = Depends(get_current_user_id))
 @router.get("/evaluations")
 def list_evaluations(limit: int = 20, user_id: str = Depends(get_current_user_id)):
     return {"evaluations": store.get_recent_evaluations(user_id, limit)}
+
+
+# ---------------- Analyst digest ----------------
+@router.get("/analyst-digest")
+def analyst_digest(
+    analyst: Optional[str] = None,
+    limit: int = 30,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Structured 'what did my analysts say' data — grouped by analyst,
+    each with their recent stock claims and any strategies/frameworks they
+    teach. Used instead of free-text LLM prose for this intent."""
+    facts = store.get_all_analyst_facts(user_id, limit=limit)
+    strategies = store.get_analyst_strategies(user_id, limit=20)
+
+    name_filter = analyst.lower() if analyst else None
+
+    grouped: dict[str, dict] = {}
+
+    def _bucket(handle: str, platform: str) -> dict:
+        return grouped.setdefault(
+            handle, {"handle": handle, "platform": platform, "facts": [], "strategies": []}
+        )
+
+    for f in facts:
+        src = f.get("analyst_sources") or {}
+        handle = src.get("handle") or "Unknown"
+        if name_filter and handle.lower() != name_filter:
+            continue
+        _bucket(handle, src.get("platform", ""))["facts"].append({
+            "ticker": f["ticker"],
+            "claim": f["claim"],
+            "claim_type": f.get("claim_type", "neutral"),
+            "published_at": f.get("published_at"),
+            "video_title": f.get("video_title"),
+            "source_url": f.get("source_url"),
+        })
+
+    for s in strategies:
+        handle = s.get("analyst_handle") or "Unknown"
+        if name_filter and handle.lower() != name_filter:
+            continue
+        _bucket(handle, "youtube")["strategies"].append({
+            "name": s["name"],
+            "description": s.get("description", ""),
+            "signal": s.get("signal", ""),
+        })
+
+    return {"analysts": list(grouped.values())}

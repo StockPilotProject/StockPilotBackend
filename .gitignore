@@ -13,5 +13,9 @@ dist/
 node_modules/
 frontend/dist/
 
+# OS cruft — never commit
+.DS_Store
+**/.DS_Store
+
 # Claude Code local settings
 .claude/settings.local.json

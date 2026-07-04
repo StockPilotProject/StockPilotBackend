@@ -64,13 +64,13 @@ function AnalystCard({ analyst, onRemove, onSync }) {
     : null;
 
   return (
-    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl px-4 py-3 space-y-2">
+    <div className="bg-white/[0.05] border border-white/10 rounded-xl px-4 py-3 space-y-2 hover:border-emerald-500/20 transition-colors">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <span className={platform?.color}>{platform?.icon}</span>
           <div>
-            <p className="text-sm font-medium text-gray-900 dark:text-white">{analyst.handle}</p>
-            <p className="text-xs text-gray-400 dark:text-gray-500 capitalize">
+            <p className="text-sm font-medium text-white">{analyst.handle}</p>
+            <p className="text-xs text-slate-400 capitalize">
               {analyst.platform}
               {lastFetched && <span className="ml-2">· Last synced {lastFetched}</span>}
               {!lastFetched && <span className="ml-2">· Never synced</span>}
@@ -82,7 +82,7 @@ function AnalystCard({ analyst, onRemove, onSync }) {
             <button
               onClick={handleSync}
               disabled={syncing}
-              className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-40 transition-colors"
+              className="flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-white/10 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-400 disabled:opacity-40 transition-colors"
             >
               {syncing ? (
                 <span className="w-3 h-3 border border-current border-t-transparent rounded-full animate-spin" />
@@ -96,7 +96,7 @@ function AnalystCard({ analyst, onRemove, onSync }) {
           )}
           <button
             onClick={() => onRemove(analyst.id)}
-            className="text-gray-300 dark:text-gray-600 hover:text-red-400 transition-colors text-lg leading-none"
+            className="text-slate-500 hover:text-rose-400 transition-colors text-lg leading-none"
           >
             ×
           </button>
@@ -106,8 +106,8 @@ function AnalystCard({ analyst, onRemove, onSync }) {
       {syncResult && (
         <div className={`text-xs px-3 py-2 rounded-lg ${
           syncResult.errors?.length
-            ? "bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400"
-            : "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400"
+            ? "bg-rose-500/10 border border-rose-500/20 text-rose-400"
+            : "bg-emerald-500/10 border border-emerald-500/20 text-emerald-400"
         }`}>
           {syncResult.errors?.length
             ? syncResult.errors.join(", ")
@@ -181,11 +181,11 @@ export default function AnalystsPage() {
   }));
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 bg-gray-50 dark:bg-gray-950">
+    <div className="flex-1 h-full overflow-y-auto rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 shadow-2xl p-6">
       <div className="flex items-start justify-between mb-1">
         <div>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-white">Analysts</h1>
-          <p className="text-sm text-gray-400 dark:text-gray-500 mt-1">
+          <h1 className="text-xl font-bold text-white">Analysts</h1>
+          <p className="text-sm text-slate-400 mt-1">
             StockPilot monitors their YouTube channels daily and extracts facts + strategies into your knowledge base.
           </p>
         </div>
@@ -193,10 +193,10 @@ export default function AnalystsPage() {
           <button
             onClick={syncAll}
             disabled={syncingAll}
-            className="flex items-center gap-2 text-sm font-medium px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white transition-colors"
+            className="flex items-center gap-2 text-sm font-bold px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 transition-colors shrink-0"
           >
             {syncingAll ? (
-              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              <span className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
             ) : (
               <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -208,7 +208,11 @@ export default function AnalystsPage() {
       </div>
 
       {syncAllResult && !syncingAll && (
-        <div className="mt-3 mb-4 text-xs px-4 py-2.5 rounded-xl bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400">
+        <div className={`mt-3 mb-4 text-xs px-4 py-2.5 rounded-xl border ${
+          syncAllResult.error
+            ? "bg-rose-500/10 border-rose-500/20 text-rose-400"
+            : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+        }`}>
           {syncAllResult.error
             ? syncAllResult.error
             : `Synced ${syncAllResult.synced} analyst(s) — `
@@ -219,10 +223,9 @@ export default function AnalystsPage() {
         </div>
       )}
 
-
       {/* Add form */}
-      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 mb-6">
-        <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-4">Add an analyst</h2>
+      <div className="bg-white/[0.04] border border-white/10 rounded-2xl p-5 mb-6 mt-4">
+        <h2 className="text-sm font-semibold text-slate-200 mb-4">Add an analyst</h2>
         <form onSubmit={addAnalyst} className="space-y-3">
           {/* Platform selector */}
           <div className="flex gap-2">
@@ -234,12 +237,12 @@ export default function AnalystsPage() {
                     disabled
                     aria-disabled="true"
                     tabIndex={-1}
-                    className="flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium border border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-600 blur-[1.2px] opacity-60 cursor-not-allowed select-none"
+                    className="flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium border border-white/10 text-slate-500 blur-[1.2px] opacity-60 cursor-not-allowed select-none"
                   >
                     <span className={p.color}>{p.icon}</span>
                     <span className="hidden sm:block">{p.label}</span>
                   </button>
-                  <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-gray-900 dark:bg-gray-700 text-white text-[10px] font-semibold px-2 py-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150 shadow-lg z-10">
+                  <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-800 border border-white/10 text-white text-[10px] font-semibold px-2 py-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150 shadow-lg z-10">
                     Coming soon
                   </span>
                 </div>
@@ -250,8 +253,8 @@ export default function AnalystsPage() {
                   onClick={() => setPlatform(p.key)}
                   className={`flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium border transition-colors ${
                     platform === p.key
-                      ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400"
-                      : "border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600"
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                      : "border-white/10 text-slate-400 hover:border-white/20 hover:text-slate-200"
                   }`}
                 >
                   <span className={p.color}>{p.icon}</span>
@@ -264,7 +267,7 @@ export default function AnalystsPage() {
           {/* Handle input */}
           <div className="flex gap-2">
             <input
-              className="flex-1 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-gray-400"
+              className="flex-1 bg-slate-950/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition-all"
               placeholder={PLATFORMS.find((p) => p.key === platform)?.placeholder}
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
@@ -272,7 +275,7 @@ export default function AnalystsPage() {
             <button
               type="submit"
               disabled={!handle.trim() || saving}
-              className="bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-medium rounded-xl px-5 py-2.5 transition-colors"
+              className="bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-sm font-bold rounded-xl px-5 py-2.5 transition-colors"
             >
               {saving ? "Adding…" : "Add"}
             </button>
@@ -286,8 +289,8 @@ export default function AnalystsPage() {
           <div key={key} className="mb-6">
             <div className="flex items-center gap-2 mb-3">
               <span className={color}>{icon}</span>
-              <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300">{label}</h3>
-              <span className="text-xs text-gray-400 dark:text-gray-500">({items.length})</span>
+              <h3 className="text-sm font-semibold text-slate-200">{label}</h3>
+              <span className="text-xs text-slate-500">({items.length})</span>
             </div>
             <div className="space-y-2">
               {items.map((a) => (
@@ -299,7 +302,7 @@ export default function AnalystsPage() {
       ))}
 
       {analysts.length === 0 && (
-        <div className="text-center py-16 text-sm text-gray-400 dark:text-gray-500">
+        <div className="text-center py-16 text-sm text-slate-400">
           No analysts added yet. Add your first one above.
         </div>
       )}

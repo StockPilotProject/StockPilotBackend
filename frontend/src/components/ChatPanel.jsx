@@ -2,8 +2,9 @@ import { useState, useRef, useEffect } from "react";
 import EvaluationCard from "./EvaluationCard";
 import CandlestickChart from "./CandlestickChart";
 import PortfolioSummaryCard from "./PortfolioSummaryCard";
+import AnalystDigestCard from "./AnalystDigestCard";
 import Logo from "./Logo";
-import { evaluatePortfolio, routeMessage, answerMessage, researchStock } from "../api";
+import { evaluatePortfolio, routeMessage, answerMessage, researchStock, getAnalystDigest } from "../api";
 import { fetchCandles } from "../lib/marketApi";
 
 function ThinkingDots({ label }) {
@@ -25,7 +26,45 @@ function ThinkingDots({ label }) {
   );
 }
 
-function Message({ msg }) {
+const EXAMPLE_PROMPTS = [
+  "How is my portfolio doing today?",
+  "Evaluate my holdings",
+  "NVDA chart",
+  "What did my analysts say this week?",
+  "I'm thinking of buying Tesla — what's the picture?",
+];
+
+function WelcomeMessage({ onExample }) {
+  return (
+    <div className="flex justify-start">
+      <div className="text-sm rounded-2xl rounded-tl-sm px-4 py-3.5 max-w-[85%] bg-white/5 border border-white/10 text-slate-200 leading-relaxed space-y-3">
+        <p>
+          Hey! I'm <span className="font-semibold text-white">StockPilot</span> — I track the
+          analysts you follow and weigh what they say against your portfolio, with live market
+          data behind every evaluation. No buy/sell calls; you decide.
+        </p>
+        <div>
+          <p className="text-xs text-slate-400 mb-2">Try one of these:</p>
+          <div className="flex flex-wrap gap-1.5">
+            {EXAMPLE_PROMPTS.map((p) => (
+              <button
+                key={p}
+                onClick={() => onExample(p)}
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-400 transition-colors"
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Message({ msg, onExample }) {
+  if (msg.type === "welcome") return <WelcomeMessage onExample={onExample} />;
+
   if (msg.type === "user") {
     return (
       <div className="flex justify-end">
@@ -86,6 +125,17 @@ function Message({ msg }) {
       <div className="space-y-2 max-w-[92%] w-full">
         <p className="text-xs pl-1 text-slate-400">Portfolio snapshot · live prices</p>
         <PortfolioSummaryCard />
+      </div>
+    );
+  }
+
+  if (msg.type === "analyst-digest") {
+    return (
+      <div className="max-w-[92%] w-full">
+        <p className="text-xs pl-1 mb-2 text-slate-400">
+          {msg.filterName ? `What ${msg.filterName} said` : "What your analysts said"}
+        </p>
+        <AnalystDigestCard analysts={msg.analysts} />
       </div>
     );
   }
@@ -172,16 +222,18 @@ export default function ChatPanel({ holdings, panelOpen, onOpenPanel }) {
   }
 
   async function runAnalyst(userMsg) {
+    // "What did my analysts say" is grounded, structured data (fact ledger +
+    // strategies) — render it directly instead of routing through the LLM,
+    // which was paraphrasing it into unstructured prose.
     setMessages(p => [...p, { type: "thinking-answer" }]);
     try {
       const analystName = stateRef.current.focus_analyst || extractAnalystName(userMsg);
-      const raw = await answerMessage({ message: analystName ? `[analyst: ${analystName}] ${userMsg}` : userMsg, history: historyRef.current.slice(0, -1), state: stateRef.current });
-      const answer = raw?.trim() || "I couldn't find any data for that analyst yet. Try syncing them first.";
-      setMessages(p => [...p.filter(m => m.type !== "thinking-answer"), { type: "assistant", text: answer }]);
-      if (analystName) updateState({ focus_analyst: analystName, last_intent: "analyst" });
-      pushHistory("assistant", answer.slice(0, 200));
+      const analysts = await getAnalystDigest(analystName);
+      setMessages(p => [...p.filter(m => m.type !== "thinking-answer"), { type: "analyst-digest", analysts, filterName: analystName }]);
+      updateState(analystName ? { focus_analyst: analystName, last_intent: "analyst" } : { last_intent: "analyst" });
+      pushHistory("assistant", `(showed analyst digest${analystName ? ` for ${analystName}` : ""})`);
     } catch {
-      setMessages(p => [...p.filter(m => m.type !== "thinking-answer"), { type: "error", text: "Could not get an answer." }]);
+      setMessages(p => [...p.filter(m => m.type !== "thinking-answer"), { type: "error", text: "Could not fetch analyst data." }]);
     }
   }
 
@@ -197,10 +249,14 @@ export default function ChatPanel({ holdings, panelOpen, onOpenPanel }) {
     }
   }
 
-  async function handleSubmit(e) {
+  function handleSubmit(e) {
     e.preventDefault();
-    if (!input.trim() || loading) return;
-    const userMsg = input.trim();
+    submitPrompt(input);
+  }
+
+  async function submitPrompt(text) {
+    const userMsg = text.trim();
+    if (!userMsg || loading) return;
     setInput("");
     setMessages(p => [...p, { type: "user", text: userMsg }]);
     pushHistory("user", userMsg);
@@ -219,7 +275,7 @@ export default function ChatPanel({ holdings, panelOpen, onOpenPanel }) {
       if (r.intent === "answer") { await runAnswer(userMsg); return; }
       if (r.intent === "analyst") { await runAnalyst(userMsg); return; }
       if (r.intent === "other") {
-        setMessages(p => [...p, { type: "assistant", text: "I can chart a stock (\"NVDA chart\"), evaluate your holdings, or answer questions about your stocks and analyst videos." }]);
+        setMessages(p => [...p, { type: "welcome" }]);
         return;
       }
       if (holdings.length === 0) { setMessages(p => [...p, { type: "error", text: "Add at least one stock to your portfolio first." }]); return; }
@@ -265,7 +321,7 @@ export default function ChatPanel({ holdings, panelOpen, onOpenPanel }) {
             </div>
           </div>
         )}
-        {messages.map((msg, i) => <Message key={i} msg={msg} />)}
+        {messages.map((msg, i) => <Message key={i} msg={msg} onExample={submitPrompt} />)}
         <div ref={bottomRef} />
       </div>
 
