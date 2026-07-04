@@ -125,3 +125,30 @@ Never commit `.env` / `.env.local` (already gitignored). Reference
   principles (feeds the `impeccable` design skill)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — key components and technical
   decisions, kept up to date across sessions for context continuity
+
+## 5. Cross-repo documentation (StockPilotDocs)
+
+A separate sibling repo, `StockPilotDocs` (`~/StockChat/StockPilotDocs`),
+holds two living docs shared across backend + frontend:
+- **`API.md`** — every backend endpoint with sample request/response, plus
+  the full table of local-dev and deployed URLs for both frontend and backend.
+- **`KNOWLEDGE_GRAPH.md`** — tech stack, deployed GCP instances (project,
+  region, service URLs, secrets, scheduler jobs), and a reverse-chronological
+  decision log.
+
+**Update these whenever a change in this repo touches:**
+- An API endpoint's route, request shape, response shape, or auth
+  requirement → update `API.md`.
+- A local-dev or deployed URL (new Cloud Run service, redeploy under a new
+  URL, port change, etc.) → update the URL table in `API.md`.
+- The tech stack (new dependency that changes how a core piece works, LLM
+  provider swap, new infra component) → update `KNOWLEDGE_GRAPH.md`.
+- A deployed instance (new Cloud Run service, Secret Manager entry,
+  Scheduler job, GCP project/region change) → update the Deployed Instances
+  table in `KNOWLEDGE_GRAPH.md`.
+- A notable architectural or product decision (especially ones that reject
+  an alternative, e.g. "considered X, went with Y because Z") → append to
+  the Decisions log in `KNOWLEDGE_GRAPH.md`, newest entry at the top.
+
+Treat this the same way as `ARCHITECTURE.md` updates — part of finishing the
+task, not a follow-up.
