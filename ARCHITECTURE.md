@@ -34,6 +34,11 @@ Supabase (Postgres + Auth)          Robinhood Trading MCP (agent.robinhood.com)
 
 ## Frontend
 
+Lives in a separate repo, [StockPilotFrontend](https://github.com/MaheshParamati/StockPilotFrontend)
+(split out of this monorepo for independent deploys — Cloud Run backend,
+Firebase Hosting/Cloud Run frontend, talking over HTTP with CORS). File
+paths below (`frontend/src/...`) are relative to that repo, not this one.
+
 - **React 18 + Vite + Tailwind**, no component library — everything is
   hand-built Tailwind + a small set of CSS custom properties for the theme.
 - **Routing**: `react-router-dom`, routes in `App.jsx` — `/login`, `/chat`,
@@ -212,14 +217,15 @@ planned, not yet built — see DESIGN.md for build order.
    since it needs a paid Apple Developer account + rotating OAuth secret
    that wasn't judged worth it for the beta.
 8. **No `Co-Authored-By` trailer** in commits (explicit preference).
-9. **Rebrand StockChat → StockPilot** is complete in frontend, backend, and
-   docs; the **GitHub repo name and local folder path are still
-   `StockChat`** — intentionally left alone until the repo-split /
-   deployment work, to avoid touching git remotes/paths mid-feature-work.
+9. **Rebrand StockChat → StockPilot** is complete in frontend, backend, docs,
+   and GitHub repo names: `StockPilotBackend` (this repo, renamed from
+   `StockChat`) and `StockPilotFrontend` (split out with full git history via
+   `git subtree split`, see commit history around 2026-07-04).
 
 ## Known open items (not yet done)
-- Repo split (frontend/backend as separate deploys) — not started.
-- GCP deployment (Cloud Run), Dockerfile, cost estimate for beta — not started.
+- GCP deployment (Cloud Run) — Dockerfile + CORS done; cost estimate,
+  Secret Manager wiring, domain/SSL, and Supabase OAuth redirect URLs for
+  the production origin still pending.
 - Twitter/X and Instagram analyst sources — UI shows "Coming soon"
   (blurred, disabled), no backend support.
 - Five knowledge pillars beyond Fact Ledger + Strategy Library.

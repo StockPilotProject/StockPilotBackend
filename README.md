@@ -1,6 +1,10 @@
-# StockPilot
+# StockPilot Backend
 
 AI portfolio evaluation from the analysts you follow. StockPilot monitors financial analysts across YouTube (Twitter/X and Instagram planned), matches their insights against your portfolio, and delivers per-stock evaluations with reasoning.
+
+This is the backend (FastAPI) repo. The frontend lives separately in
+[StockPilotFrontend](https://github.com/MaheshParamati/StockPilotFrontend) —
+run both side by side for local dev (see Setup below).
 
 > **We evaluate, we don't recommend. You decide.** Nothing here is financial advice.
 
@@ -138,9 +142,9 @@ build order in [DESIGN.md](DESIGN.md).
 
 ### Prerequisites
 - Python 3.12+
-- Node 18+
 - A Supabase project (free tier works)
 - Google Gemini API key (or swap to Claude/OpenAI in `app/config.py`)
+- The [StockPilotFrontend](https://github.com/MaheshParamati/StockPilotFrontend) repo cloned alongside this one, for local dev
 
 ### 1 — Database
 Run [supabase/schema.sql](supabase/schema.sql) in the Supabase SQL Editor, then run each
@@ -172,19 +176,9 @@ uvicorn app.main:app --port 8000
 ```
 
 ### 3 — Frontend
-```bash
-cd frontend
-npm install
-
-cp .env.example .env
-# Edit .env and fill in:
-#   VITE_SUPABASE_URL       — same Supabase project URL
-#   VITE_SUPABASE_ANON_KEY  — anon/public key (safe for the browser)
-
-npm run dev
-# Runs on http://localhost:5173
-# Proxies /api/* to http://localhost:8000 via vite.config.js
-```
+Clone [StockPilotFrontend](https://github.com/MaheshParamati/StockPilotFrontend)
+next to this repo and follow its README. It runs on `http://localhost:5173`
+and proxies `/api/*` to this backend on `http://localhost:8000` for local dev.
 
 Both servers must be running at the same time. The frontend is a thin client — all data
 operations go through the FastAPI backend; Supabase is used only for auth tokens in the browser.

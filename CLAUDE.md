@@ -48,28 +48,27 @@ and Strategy Library are live today.
 ## 2. Testing & Repository Workflow
 
 **Always test before raising a PR / before considering work done.**
-- Frontend: run `npx vite build` in `frontend/` to catch compile errors: broken
-  imports, JSX syntax issues, etc. A clean build is not proof of correctness —
-  it just rules out that class of bug.
 - Backend: `python3 -c "import ast; ast.parse(open('app/path/to/file.py').read())"`
   as a minimum syntax check; prefer actually hitting the endpoint via curl
   against a running `uvicorn` process when the change touches request/response
   shape.
-- UI changes: start both servers and exercise the actual flow (this project
-  uses the `preview_*` browser tools, not raw `curl`, for frontend
-  verification) — screenshot, check console for errors, click through the
-  interaction, don't just trust that it compiles.
+- Request/response-shape or UI-observable changes: the frontend now lives in
+  a separate repo ([StockPilotFrontend](https://github.com/MaheshParamati/StockPilotFrontend)),
+  cloned alongside this one for local dev — start both servers and exercise
+  the actual flow with the `preview_*` browser tools, not raw `curl`, when a
+  change is user-visible.
 - Never claim "done" based on a green build alone if the change is
   user-visible; show it working.
 
 **Repository**
-- GitHub: `MaheshParamati/StockChat` (repo name predates the StockPilot
-  rebrand — not yet renamed)
-- Single `main` branch, no branch-per-feature workflow currently — commits
-  go straight to `main` after the user approves
+- This repo (backend, FastAPI): `MaheshParamati/StockPilotBackend`
+- Frontend (React+Vite+Tailwind), separate repo: `MaheshParamati/StockPilotFrontend`
+  — split out from the original monorepo; frontend/backend are deployed
+  separately (Cloud Run + Firebase Hosting/Cloud Run), talk over HTTP with
+  CORS (`CORS_ORIGINS` env var here, `VITE_API_URL` there)
+- Single `main` branch per repo, no branch-per-feature workflow currently —
+  commits go straight to `main` after the user approves
 - Commit messages: no `Co-Authored-By` trailer (explicit user preference)
-- Monorepo: `frontend/` (React+Vite+Tailwind) and `app/` (FastAPI) in one
-  repo; a repo split is planned before production deployment but not done
 
 ## 3. Supabase & Google API
 
@@ -105,9 +104,9 @@ Never commit `.env` / `.env.local` (already gitignored). Reference
 - **`.DS_Store`** (macOS Finder metadata) — never commit, anywhere in the
   tree. Gitignored as `.DS_Store` and `**/.DS_Store`; if one is ever staged
   by accident (e.g. via `git add -A`), unstage it before committing.
-- `.env`, `.env.local`, `frontend/.env`, `frontend/.env.local` — secrets.
-- `node_modules/`, `frontend/dist/`, `__pycache__/`, `*.pyc`, `.venv/`,
-  `*.db`, `.pytest_cache/`, `*.egg-info/` — build artifacts / local state.
+- `.env`, `.env.local` — secrets.
+- `__pycache__/`, `*.pyc`, `.venv/`, `*.db`, `.pytest_cache/`,
+  `*.egg-info/` — build artifacts / local state.
 - `.claude/settings.local.json` — per-machine Claude Code settings.
 - When staging changes, prefer naming files explicitly over `git add -A` /
   `git add .` to avoid sweeping in stray local files.
