@@ -6,6 +6,7 @@ import AnalystDigestCard from "./AnalystDigestCard";
 import Logo from "./Logo";
 import { evaluatePortfolio, routeMessage, answerMessage, researchStock, getAnalystDigest } from "../api";
 import { fetchCandles } from "../lib/marketApi";
+import { fetchAnalysts } from "../lib/db";
 
 function ThinkingDots({ label }) {
   return (
@@ -172,14 +173,24 @@ export default function ChatPanel({ holdings, panelOpen, onOpenPanel }) {
   const bottomRef = useRef(null);
   const stateRef = useRef({ ...EMPTY_STATE });
   const historyRef = useRef([]);
+  const analystHandlesRef = useRef([]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  useEffect(() => {
+    fetchAnalysts()
+      .then((list) => { analystHandlesRef.current = list.map((a) => a.handle); })
+      .catch(() => {});
+  }, []);
 
   function updateState(patch) { stateRef.current = { ...stateRef.current, ...patch }; }
   function pushHistory(role, text) { historyRef.current = [...historyRef.current, { role, text }].slice(-6); }
   function extractAnalystName(msg) {
-    const m = msg.match(/\b([A-Z][a-zA-Z0-9]{2,}|[A-Z]{2,})\b/);
-    return m ? m[1] : null;
+    // Only treat a word as an analyst filter if it matches a handle the user
+    // actually follows — a bare capitalized-word regex was matching the
+    // leading word of ordinary questions (e.g. "What did my analysts say?"
+    // -> "What"), silently filtering the digest down to nothing.
+    const lower = msg.toLowerCase();
+    return analystHandlesRef.current.find((h) => lower.includes(h.toLowerCase())) || null;
   }
 
   async function runEvaluate(userMsg, tickers) {
