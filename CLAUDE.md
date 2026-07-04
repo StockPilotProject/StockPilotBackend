@@ -151,4 +151,27 @@ holds two living docs shared across backend + frontend:
   the Decisions log in `KNOWLEDGE_GRAPH.md`, newest entry at the top.
 
 Treat this the same way as `ARCHITECTURE.md` updates — part of finishing the
-task, not a follow-up.
+task, not a follow-up. Read `API.md` and `KNOWLEDGE_GRAPH.md` at the start of
+a session that touches deployment, endpoints, or architecture — they're the
+source of truth for current deployed state, not this file.
+
+## 6. Session tooling & local-dev gotchas
+
+- **Headroom MCP**: if the `headroom` MCP server is available in a session
+  (tools named `mcp__headroom__*`), use it for every reasoning step that
+  involves large content — before reasoning over a big tool output (file
+  reads, verbose command output, subagent reports, log/network dumps), call
+  `mcp__headroom__headroom_compress` on it first and reason from the
+  compressed result rather than the raw dump. Use
+  `mcp__headroom__headroom_retrieve` with the returned hash if full detail
+  is needed later. Do this proactively, not just when reminded.
+- **Local venv breaks on folder rename**: the backend's `.venv` bakes
+  absolute shebang paths (`#!/path/to/.venv/bin/python3.12`) at creation
+  time. If this repo's folder is ever moved/renamed on disk, `uvicorn`/pip
+  scripts inside `.venv` will fail with "No such file or directory" even
+  though the files still exist — the fix is deleting and recreating `.venv`
+  in the new location (`python3.12 -m venv .venv && .venv/bin/pip install -r
+  requirements.txt`), not debugging the venv in place.
+- **`.claude/launch.json`** for the `preview_*` tools lives at the *parent*
+  directory (`~/StockChat/.claude/launch.json`), one level above this repo,
+  with `cwd` set per service — not inside this repo's own `.claude/`.
