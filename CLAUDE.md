@@ -41,8 +41,6 @@ and Strategy Library are live today.
   is already structured (see `app/api/data.py::analyst_digest`)
 - **Stock search/autocomplete** — ticker or company-name search (Yahoo
   search via yfinance) with validation before a holding is saved
-- **Onboarding tour** — first-login spotlight walkthrough (Portfolio →
-  Analysts), skippable, once per user
 - **Auth** — Google OAuth + email/password, both via Supabase Auth
 
 ## 2. Testing & Repository Workflow
