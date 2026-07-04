@@ -90,3 +90,24 @@ def sync_all_analysts(user_id: str) -> list[SyncResult]:
     for analyst in analysts:
         results.append(sync_analyst(user_id, analyst))
     return results
+
+
+def sync_all_users() -> list[SyncResult]:
+    """Sync every YouTube analyst for every user. Called by the Cloud Scheduler cron endpoint."""
+    res = store.service_client().table("analyst_sources").select(
+        "user_id"
+    ).eq("platform", "youtube").execute()
+    user_ids = list({row["user_id"] for row in (res.data or [])})
+    logger.info("sync | daily cron: syncing %d user(s)", len(user_ids))
+
+    results = []
+    for user_id in user_ids:
+        for analyst in store.get_analysts_for_sync(user_id):
+            try:
+                results.append(sync_analyst(user_id, analyst))
+            except Exception as e:
+                logger.error("sync | %s failed: %s", analyst["handle"], e)
+                results.append(SyncResult(analyst_id=analyst["id"], handle=analyst["handle"], errors=[str(e)]))
+
+    logger.info("sync | daily cron complete: %d analyst(s) synced", len(results))
+    return results

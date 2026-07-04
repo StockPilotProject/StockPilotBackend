@@ -156,8 +156,11 @@ sources (video transcripts, "explain X").
   strategies/frameworks (`strategies` table), dedupe within a batch before
   upsert (fixed a `ON CONFLICT DO UPDATE` duplicate-row error where the LLM
   extracted the same fact twice in one run).
-- `app/services/scheduler.py` — APScheduler daily job (06:00 UTC) plus
-  on-demand sync via `/api/sync`.
+- Daily sync via `POST /api/sync/cron` — triggered by GCP Cloud Scheduler
+  (shared-secret header, `SYNC_CRON_SECRET`), plus on-demand sync via
+  `/api/sync/analysts`. `app/services/sync.py::sync_all_users()` holds the
+  "sync everyone" logic; previously an in-process APScheduler job, moved to
+  Cloud Scheduler to cut Cloud Run always-on cost.
 - `get_analysts()` selects `last_fetched` explicitly — a prior bug omitted
   it and the UI always showed "Never synced" even after a successful sync.
 

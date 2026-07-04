@@ -160,10 +160,15 @@ cp .env.example .env
 #   SUPABASE_URL          — your Supabase project URL
 #   SUPABASE_SERVICE_KEY  — service role key (bypasses RLS, backend only)
 #   YOUTUBE_API_KEY       — YouTube Data API v3 key (for analyst sync)
+#   SYNC_CRON_ENABLED     — must be "true" for POST /api/sync/cron to run (default: disabled)
+#   SYNC_CRON_SECRET      — shared secret for POST /api/sync/cron (GCP Cloud Scheduler)
+#   CORS_ORIGINS          — comma-separated frontend origin(s) allowed to call this API
 
 uvicorn app.main:app --port 8000
 # Runs on http://localhost:8000
-# APScheduler triggers a daily YouTube analyst sync at 06:00 UTC automatically
+# Daily YouTube analyst sync is triggered externally by GCP Cloud Scheduler
+# hitting POST /api/sync/cron (see "Deployment" below); locally, trigger it
+# by hand: curl -X POST localhost:8000/api/sync/cron -H "X-Sync-Secret: $SYNC_CRON_SECRET"
 ```
 
 ### 3 — Frontend
@@ -184,6 +189,54 @@ npm run dev
 Both servers must be running at the same time. The frontend is a thin client — all data
 operations go through the FastAPI backend; Supabase is used only for auth tokens in the browser.
 
+## Deployment — GCP
+
+### Backend container (Cloud Run)
+
+`Dockerfile` in the repo root builds the backend only (`app/`) — the frontend
+deploys separately (Firebase Hosting or its own Cloud Run service). It reads
+`$PORT` at runtime, which Cloud Run sets automatically.
+
+```bash
+gcloud run deploy stockpilot-backend \
+  --source . \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --set-env-vars="CORS_ORIGINS=https://your-frontend-origin"
+# then set the remaining secrets (GOOGLE_API_KEY, SUPABASE_URL,
+# SUPABASE_SERVICE_KEY, YOUTUBE_API_KEY, SYNC_CRON_SECRET) via
+# `gcloud run services update ... --set-secrets` from Secret Manager
+```
+
+### CORS
+
+The frontend and backend are separate origins in this deployment, so the
+browser enforces CORS on every request from the frontend to the API. Set
+`CORS_ORIGINS` on the backend to the deployed frontend's origin(s)
+(comma-separated if there's more than one, e.g. a custom domain plus the
+Cloud Run default URL used for testing) — otherwise the browser will block
+the frontend's requests even though the API itself is reachable.
+
+### Daily sync via GCP Cloud Scheduler
+
+The backend has no in-process scheduler. In production, a Cloud Scheduler
+job calls `POST /api/sync/cron` once a day, authenticated with the
+`X-Sync-Secret` header checked against the `SYNC_CRON_SECRET` env var. The
+endpoint is gated behind `SYNC_CRON_ENABLED` (defaults to `false`/disabled) —
+we're leaving it off until there are real users, then flipping it to `true`
+in the deployed environment. Create the Cloud Scheduler job once per
+environment (replace `SERVICE_URL` and `SECRET`):
+
+```bash
+gcloud scheduler jobs create http daily-analyst-sync \
+  --schedule="0 6 * * *" \
+  --uri="https://SERVICE_URL/api/sync/cron" \
+  --http-method=POST \
+  --headers="X-Sync-Secret=SECRET" \
+  --time-zone="UTC" \
+  --location=us-central1
+```
+
 ## Status
 
 - [x] Core evaluation agent (LangGraph tool-calling loop + synthesis)
@@ -194,7 +247,7 @@ operations go through the FastAPI backend; Supabase is used only for auth tokens
 - [x] Per-user persistence — portfolio, analysts, evaluations
 - [x] Broker sync — Robinhood (official Trading MCP, OAuth, ephemeral token)
 - [x] Intent router — 7 intents with conversation state continuity (no raw history)
-- [x] YouTube analyst monitoring — daily APScheduler sync + on-demand trigger
+- [x] YouTube analyst monitoring — daily GCP Cloud Scheduler sync + on-demand trigger
 - [x] Analyst fact/strategy extraction and per-user knowledge base
 - [x] Portfolio P&L summary — daily + total unrealized gain/loss per holding
 - [x] Research mode — market context for stocks not in portfolio, no verdict

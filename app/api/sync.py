@@ -3,13 +3,37 @@ On-demand analyst sync endpoints.
 POST /api/sync/analysts         — sync all YouTube analysts for the user
 POST /api/sync/analysts/{id}    — sync one specific analyst
 GET  /api/sync/analysts/{id}    — get last sync status for one analyst
+POST /api/sync/cron             — sync every analyst for every user; called by GCP Cloud Scheduler
 """
-from fastapi import APIRouter, Depends, HTTPException
+import os
+from fastapi import APIRouter, Depends, Header, HTTPException
 from app.auth import get_current_user_id
 from app import store
-from app.services.sync import sync_analyst, sync_all_analysts
+from app.services.sync import sync_analyst, sync_all_analysts, sync_all_users
 
 router = APIRouter()
+
+
+@router.post("/sync/cron")
+def sync_cron(x_sync_secret: str | None = Header(default=None)):
+    """
+    Daily sync trigger for GCP Cloud Scheduler. Not user-authenticated —
+    protected by a shared secret header instead, since it acts on all users.
+    """
+    if os.getenv("SYNC_CRON_ENABLED", "false").lower() != "true":
+        raise HTTPException(status_code=503, detail="Cron sync is disabled")
+
+    expected = os.getenv("SYNC_CRON_SECRET")
+    if not expected or x_sync_secret != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing sync secret")
+
+    results = sync_all_users()
+    return {
+        "synced": len(results),
+        "videos_processed": sum(r.videos_processed for r in results),
+        "facts_saved": sum(r.facts_saved for r in results),
+        "strategies_saved": sum(r.strategies_saved for r in results),
+    }
 
 
 @router.post("/sync/analysts")

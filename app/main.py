@@ -1,7 +1,7 @@
 import os
-from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi import Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.logger import setup_logging
 from app.api.chat import router as chat_router
@@ -11,19 +11,24 @@ from app.api.market import router as market_router
 from app.api.intent import router as intent_router
 from app.api.sync import router as sync_router
 from app.api.portfolio import router as portfolio_router
-from app.services import scheduler
 
 setup_logging(level=os.getenv("LOG_LEVEL", "INFO"))
 
+app = FastAPI(title="StockPilot", version="0.1.0")
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    scheduler.start()
-    yield
-    scheduler.stop()
+# Frontend and backend are separate origins on GCP (e.g. Firebase Hosting +
+# Cloud Run), so the browser needs an explicit CORS allow-list. Comma-separate
+# multiple origins in CORS_ORIGINS for prod (custom domain, Cloud Run default
+# URL, etc); defaults to the local Vite dev server.
+_cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:5173")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in _cors_origins.split(",") if o.strip()],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-
-app = FastAPI(title="StockPilot", version="0.1.0", lifespan=lifespan)
 app.include_router(chat_router, prefix="/api")
 app.include_router(broker_router, prefix="/api")
 app.include_router(data_router, prefix="/api")
