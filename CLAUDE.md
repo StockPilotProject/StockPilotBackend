@@ -66,6 +66,12 @@ and Strategy Library are live today.
   — split out from the original monorepo; frontend/backend are deployed
   separately (Cloud Run + Firebase Hosting/Cloud Run), talk over HTTP with
   CORS (`CORS_ORIGINS` env var here, `VITE_API_URL` there)
+- **Local layout**: both repos are cloned as sibling folders under a shared
+  parent directory, e.g. `~/StockChat/StockChatBackend` (this repo) and
+  `~/StockChat/StockPilotFrontend` — the parent folder name doesn't matter,
+  but if a task needs both running, check for the sibling folder one level up
+  rather than assuming a monorepo `frontend/` subdirectory (that no longer
+  exists here).
 - Single `main` branch per repo, no branch-per-feature workflow currently —
   commits go straight to `main` after the user approves
 - Commit messages: no `Co-Authored-By` trailer (explicit user preference)
