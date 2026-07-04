@@ -222,10 +222,27 @@ planned, not yet built — see DESIGN.md for build order.
    `StockChat`) and `StockPilotFrontend` (split out with full git history via
    `git subtree split`, see commit history around 2026-07-04).
 
+## Deployed (GCP, project `gen-lang-client-0727616221`, region `us-central1`)
+- `stockpilot-backend` and `stockpilot-frontend` — both Cloud Run, deployed
+  via `gcloud run deploy --source .` from each repo's own Dockerfile.
+- Secrets (`GOOGLE_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
+  `YOUTUBE_API_KEY`, `SYNC_CRON_SECRET`) live in Secret Manager, granted to
+  the default Compute service account, wired via `--set-secrets`.
+- `daily-analyst-sync` Cloud Scheduler job hits `/api/sync/cron` at 06:00 UTC
+  — still inert since `SYNC_CRON_ENABLED=false` on the backend; flip that env
+  var once there are real users.
+- Frontend's Vite env vars (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`,
+  `VITE_API_URL`) are baked in at Docker build time via `--set-build-env-vars`
+  — all three are public-safe values, not treated as secrets.
+
 ## Known open items (not yet done)
-- GCP deployment (Cloud Run) — Dockerfile + CORS done; cost estimate,
-  Secret Manager wiring, domain/SSL, and Supabase OAuth redirect URLs for
-  the production origin still pending.
+- No custom domain/SSL — both services are on their default `*.run.app`
+  Cloud Run URLs.
+- Supabase Auth → URL Configuration still needs the deployed frontend's
+  `*.run.app` URL added as an allowed redirect URL, or Google OAuth sign-in
+  will fail in prod (email/password auth is unaffected).
+- Cost estimate for the beta (5 users × 25 evals/day) not yet done —
+  worth checking Gemini token spend + Cloud Run billing after a few days live.
 - Twitter/X and Instagram analyst sources — UI shows "Coming soon"
   (blurred, disabled), no backend support.
 - Five knowledge pillars beyond Fact Ledger + Strategy Library.
