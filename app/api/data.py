@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import Optional
 from app.auth import get_current_user_id
+from app.config import LLM
+from app.agents.analyst_narrative import run_analyst_narrative
 from app import store
 
 router = APIRouter()
@@ -95,11 +97,20 @@ def analyst_digest(
 ):
     """Structured 'what did my analysts say' data — grouped by analyst,
     each with their recent stock claims and any strategies/frameworks they
-    teach. Used instead of free-text LLM prose for this intent."""
-    facts = store.get_all_analyst_facts(user_id, limit=limit)
-    strategies = store.get_analyst_strategies(user_id, limit=20)
+    teach. Used instead of free-text LLM prose for this intent.
 
+    When `analyst` is given, fetches a wider, DB-filtered page scoped to
+    that analyst (up to 50 facts / 40 strategies) so a single-analyst
+    "detail" request isn't starved by other analysts' more recent activity
+    filling up the default overview `limit`.
+    """
     name_filter = analyst.lower() if analyst else None
+    if analyst:
+        facts = store.get_all_analyst_facts(user_id, limit=50, analyst_handle=analyst)
+        strategies = store.get_analyst_strategies(user_id, limit=40, analyst_handle=analyst)
+    else:
+        facts = store.get_all_analyst_facts(user_id, limit=limit)
+        strategies = store.get_analyst_strategies(user_id, limit=20)
 
     grouped: dict[str, dict] = {}
 
@@ -133,3 +144,18 @@ def analyst_digest(
         })
 
     return {"analysts": list(grouped.values())}
+
+
+class AnalystNarrativeResponse(BaseModel):
+    narrative: str
+
+
+@router.get("/analyst-digest/narrative", response_model=AnalystNarrativeResponse)
+def analyst_digest_narrative(analyst: str, user_id: str = Depends(get_current_user_id)):
+    """Explicit opt-in narrative for 'give me detail on analyst X' requests. Takes the
+    same DB-filtered facts/strategies as the structured digest and asks the LLM to
+    write a grounded breakdown — the structured digest itself stays LLM-free."""
+    facts = store.get_all_analyst_facts(user_id, limit=50, analyst_handle=analyst)
+    strategies = store.get_analyst_strategies(user_id, limit=40, analyst_handle=analyst)
+    narrative = run_analyst_narrative(LLM, analyst, facts, strategies)
+    return AnalystNarrativeResponse(narrative=narrative)

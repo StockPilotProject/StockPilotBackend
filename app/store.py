@@ -215,14 +215,21 @@ def update_analyst_last_fetched(analyst_id: str) -> None:
     ).eq("id", analyst_id).execute()
 
 
-def get_analyst_strategies(user_id: str, limit: int = 20) -> list[dict]:
-    """Fetch strategies ingested from this user's followed analysts (non-built-in rows)."""
-    res = service_client().table("strategies").select(
+def get_analyst_strategies(user_id: str, limit: int = 20, analyst_handle: str | None = None) -> list[dict]:
+    """Fetch strategies ingested from this user's followed analysts (non-built-in rows).
+
+    When analyst_handle is given, filters at the DB level (via the joined
+    analyst_sources table) instead of fetching the global-limit page and
+    filtering client-side — otherwise a specific analyst's older strategies
+    can fall outside the default `limit` before the filter is even applied.
+    """
+    q = service_client().table("strategies").select(
         "name, description, signal, stance_hint, source_url, "
-        "analyst_sources(handle)"
-    ).eq("user_id", user_id).not_.is_("analyst_id", "null").order(
-        "created_at", desc=True
-    ).limit(limit).execute()
+        "analyst_sources!inner(handle)"
+    ).eq("user_id", user_id).not_.is_("analyst_id", "null")
+    if analyst_handle:
+        q = q.eq("analyst_sources.handle", analyst_handle)
+    res = q.order("created_at", desc=True).limit(limit).execute()
     rows = []
     for r in (res.data or []):
         rows.append({
@@ -232,14 +239,20 @@ def get_analyst_strategies(user_id: str, limit: int = 20) -> list[dict]:
     return rows
 
 
-def get_all_analyst_facts(user_id: str, limit: int = 30) -> list[dict]:
-    """Fetch recent analyst claims across all tickers for a user — used when no ticker is specified."""
-    res = service_client().table("fact_ledger").select(
+def get_all_analyst_facts(user_id: str, limit: int = 30, analyst_handle: str | None = None) -> list[dict]:
+    """Fetch recent analyst claims across all tickers for a user — used when no ticker is specified.
+
+    When analyst_handle is given, filters at the DB level so a "tell me more
+    about analyst X" request isn't silently starved by other analysts' more
+    recent claims filling up the default `limit`.
+    """
+    q = service_client().table("fact_ledger").select(
         "ticker, claim, claim_type, source_url, video_title, published_at, "
-        "analyst_sources(handle, platform)"
-    ).eq("user_id", user_id).order(
-        "published_at", desc=True
-    ).limit(limit).execute()
+        "analyst_sources!inner(handle, platform)"
+    ).eq("user_id", user_id)
+    if analyst_handle:
+        q = q.eq("analyst_sources.handle", analyst_handle)
+    res = q.order("published_at", desc=True).limit(limit).execute()
     return res.data or []
 
 
@@ -269,3 +282,70 @@ def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
         "ticker, signal, reasoning, confidence, source, youtube_source, generated_at"
     ).eq("user_id", user_id).order("generated_at", desc=True).limit(limit).execute()
     return res.data or []
+
+
+# ---------------- Chat session history ----------------
+# The backend uses the service-role client, which bypasses RLS — every
+# function below scopes explicitly by user_id (the real access-control gate;
+# RLS on chat_sessions/chat_messages is defense-in-depth, not primary).
+
+def create_chat_session(user_id: str, title: str) -> dict:
+    res = service_client().table("chat_sessions").insert(
+        {"user_id": user_id, "title": title}
+    ).execute()
+    return res.data[0]
+
+
+def list_chat_sessions(user_id: str, limit: int = 50) -> list[dict]:
+    res = service_client().table("chat_sessions").select(
+        "id, title, created_at, updated_at"
+    ).eq("user_id", user_id).order("updated_at", desc=True).limit(limit).execute()
+    return res.data or []
+
+
+def get_chat_session(user_id: str, session_id: str) -> dict | None:
+    """Returns None if the session doesn't exist or isn't owned by user_id —
+    callers must turn that into a 404, never a 200 with empty data."""
+    res = service_client().table("chat_sessions").select(
+        "id, title, conversation_state, created_at, updated_at"
+    ).eq("id", session_id).eq("user_id", user_id).limit(1).execute()
+    return res.data[0] if res.data else None
+
+
+def get_chat_messages(user_id: str, session_id: str, limit: int = 500) -> list[dict]:
+    res = service_client().table("chat_messages").select(
+        "type, content, created_at"
+    ).eq("session_id", session_id).eq("user_id", user_id).order(
+        "seq"
+    ).limit(limit).execute()
+    return res.data or []
+
+
+def append_chat_message(
+    user_id: str, session_id: str, msg_type: str, content: dict, state: dict
+) -> dict | None:
+    """Insert a message and update the session's conversation_state/updated_at
+    in the same call. Returns None if the session isn't owned by user_id."""
+    session = get_chat_session(user_id, session_id)
+    if session is None:
+        return None
+
+    res = service_client().table("chat_messages").insert({
+        "session_id": session_id,
+        "user_id": user_id,
+        "type": msg_type,
+        "content": content,
+    }).execute()
+
+    service_client().table("chat_sessions").update({
+        "conversation_state": state,
+        "updated_at": _now(),
+    }).eq("id", session_id).eq("user_id", user_id).execute()
+
+    return res.data[0]
+
+
+def delete_chat_session(user_id: str, session_id: str) -> None:
+    service_client().table("chat_sessions").delete().eq(
+        "id", session_id
+    ).eq("user_id", user_id).execute()

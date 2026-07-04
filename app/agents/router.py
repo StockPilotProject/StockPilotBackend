@@ -42,12 +42,14 @@ PORTFOLIO_SUMMARY — user asks how their portfolio is doing overall today (P&L,
   "what's my total gain/loss?"          → intent=portfolio_summary
   "portfolio performance"               → intent=portfolio_summary
 
-CHART — user wants to see a price chart. Extract ticker + period.
+CHART — user explicitly wants to SEE a price chart/candles. Only classify as chart when the
+message names a chart-like artifact (chart, candles, graph, price action) — not just a ticker
+or general interest in a stock.
   "show me NVDA 3 month chart"          → intent=chart, ticker=NVDA, period=3mo
   "AAPL candles last year"              → intent=chart, ticker=AAPL, period=1y
-  "how is Tesla trading"                → intent=chart, ticker=TSLA, period=6mo
   "show its chart" [focus=NVDA]         → intent=chart, ticker=NVDA, period=6mo (use last_period if set)
   "same timeframe" [last_period=3mo]    → period=3mo
+  "TSLA chart"                          → intent=chart, ticker=TSLA, period=6mo
 
 EVALUATE — user wants a buy/hold/sell stance. Run the full evaluation agent.
   "should I hold NVDA?"                 → intent=evaluate, tickers=[NVDA]
@@ -57,6 +59,9 @@ EVALUATE — user wants a buy/hold/sell stance. Run the full evaluation agent.
   "evaluate my portfolio"               → intent=evaluate, tickers=ALL_PORTFOLIO
   "based on this video [url] eval AAPL" → intent=evaluate, tickers=[AAPL]
   "what about it?" [focus=NVDA]         → intent=evaluate, tickers=[NVDA]
+  "I'm thinking of buying Tesla — what's the picture?" → intent=evaluate, tickers=[TSLA]
+  "how is Tesla trading"                → intent=evaluate, tickers=[TSLA] (wants the full picture, not just a chart)
+  "is NVDA worth getting into"          → intent=evaluate, tickers=[NVDA]
 
 ANSWER — user wants information or explanation, no buy/sell stance needed.
   "what is a doji?"                     → intent=answer
@@ -88,6 +93,9 @@ Use the conversation state to resolve references without asking the user:
   User says "my portfolio" / "everything" / "all my stocks" → evaluate, tickers=ALL_PORTFOLIO
   Analyst name mentioned + asking what they said → analyst (not answer)
   Ambiguous with no stock mentioned and no focus_ticker → other
+  "what's the picture", "how's it doing/trading", "worth buying/holding", "thoughts on X"
+    → evaluate (wants the full picture: data + analyst view), NOT chart, unless the
+    message also explicitly asks to see/show a chart/candles/graph
 
 ── TICKER RESOLUTION ───────────────────────────────────────────────────────────
   Apple → AAPL, Nvidia / NVDA → NVDA, Microsoft → MSFT, Tesla → TSLA,
