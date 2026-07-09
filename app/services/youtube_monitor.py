@@ -36,31 +36,49 @@ def _resolve_channel_id(url: str) -> str:
 
     m = _CHANNEL_ID_RE.search(url)
     if m:
-        return m.group(1)
+        channel_id = m.group(1)
+        res = yt.channels().list(id=channel_id, part="id").execute()
+        if not res.get("items"):
+            raise ValueError(f"Could not find YouTube channel {channel_id}")
+        return channel_id
 
     m = _HANDLE_RE.search(url)
     if m:
         handle = m.group(1)
-        res = yt.search().list(q=f"@{handle}", type="channel", part="id", maxResults=1).execute()
+        # forHandle does an exact (case-insensitive) match on the channel's real
+        # @handle — unlike a text search, it won't silently resolve to some other,
+        # more-popular channel with a similar name.
+        res = yt.channels().list(forHandle=handle, part="id").execute()
         items = res.get("items", [])
         if not items:
-            raise ValueError(f"Could not resolve YouTube handle @{handle}")
-        return items[0]["id"]["channelId"]
+            raise ValueError(f"Could not find YouTube channel @{handle}")
+        return items[0]["id"]
 
     m = _USER_RE.search(url)
     if m:
         res = yt.channels().list(forUsername=m.group(1), part="id").execute()
         items = res.get("items", [])
         if not items:
-            raise ValueError(f"Could not resolve YouTube user {m.group(1)}")
+            raise ValueError(f"Could not find YouTube user {m.group(1)}")
         return items[0]["id"]
 
     # Last resort: treat the whole url/handle as a search query
     res = yt.search().list(q=url, type="channel", part="id", maxResults=1).execute()
     items = res.get("items", [])
     if not items:
-        raise ValueError(f"Could not resolve YouTube channel from: {url}")
+        raise ValueError(f"Could not find a YouTube channel matching: {url}")
     return items[0]["id"]["channelId"]
+
+
+def channel_exists(channel_url_or_handle: str) -> bool:
+    """Check whether a YouTube channel actually exists, without fetching any
+    videos. Used to validate an analyst at add-time instead of silently
+    accepting a typo'd handle that will fail on every sync afterward."""
+    try:
+        _resolve_channel_id(channel_url_or_handle)
+        return True
+    except ValueError:
+        return False
 
 
 def fetch_new_videos(channel_url: str, since: datetime | None) -> list[dict]:

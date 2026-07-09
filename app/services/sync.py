@@ -6,7 +6,7 @@ sync_all_analysts(user_id)         → list[SyncResult]
 """
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
@@ -14,6 +14,11 @@ from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_
 from app import store
 
 logger = logging.getLogger(__name__)
+
+# YouTube's auto-captions can take hours (sometimes longer) to generate for a
+# freshly-published video. Within this window, a missing transcript is treated
+# as "not ready yet" (retry on the next sync) rather than "never available."
+_TRANSCRIPT_GRACE_PERIOD = timedelta(days=3)
 
 
 @dataclass
@@ -23,6 +28,7 @@ class SyncResult:
     videos_processed: int = 0
     facts_saved: int = 0
     strategies_saved: int = 0
+    pending_captions: int = 0  # found but no transcript yet — will retry on a later sync
     errors: list[str] = field(default_factory=list)
 
 
@@ -50,6 +56,9 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
         logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
         return result
 
+    now = datetime.now(timezone.utc)
+    pending_cutoff = None  # earliest still-awaiting-transcript video's published_at, if any
+
     for video in videos:
         if store.is_video_ingested(analyst["id"], video["video_id"]):
             logger.info("sync | already ingested %s, skipping", video["video_id"])
@@ -57,6 +66,17 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
         transcript = fetch_transcript_for_video(video["video_url"])
         if not transcript:
+            published_at = video.get("published_at")
+            if published_at and now - published_at < _TRANSCRIPT_GRACE_PERIOD:
+                # Likely just not captioned yet — leave it un-ingested so the next
+                # sync retries it, and don't let last_fetched advance past it.
+                logger.info("sync | %s: no transcript yet for %s, will retry later",
+                            analyst["handle"], video["video_id"])
+                if pending_cutoff is None or published_at < pending_cutoff:
+                    pending_cutoff = published_at
+                result.pending_captions += 1
+                continue
+            # Old enough that a transcript is presumably never coming — give up.
             store.mark_video_ingested(analyst["id"], video)
             continue
 
@@ -75,10 +95,14 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
         store.mark_video_ingested(analyst["id"], video)
         result.videos_processed += 1
 
-    store.update_analyst_last_fetched(analyst["id"])
+    # Cap the cursor just before the earliest pending video so it's re-checked
+    # next time, instead of jumping to `now` and skipping it forever.
+    cursor = (pending_cutoff - timedelta(seconds=1)) if pending_cutoff else now
+    store.update_analyst_last_fetched(analyst["id"], at=cursor)
     logger.info(
-        "sync | %s done: %d video(s), %d fact(s), %d strategy/ies",
+        "sync | %s done: %d video(s), %d fact(s), %d strategy/ies%s",
         analyst["handle"], result.videos_processed, result.facts_saved, result.strategies_saved,
+        " (some videos pending captions)" if pending_cutoff else "",
     )
     return result
 

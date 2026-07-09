@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
+from app.services.youtube_monitor import channel_exists
 from app import store
 
 router = APIRouter()
@@ -72,6 +73,11 @@ def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
 @router.post("/analysts")
 def add_analyst(body: AnalystIn, user_id: str = Depends(get_current_user_id)):
     handle, url = _parse_handle(body.platform, body.handle)
+    if body.platform == "youtube" and not channel_exists(url):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Analyst @{handle} not found on YouTube. Check the handle and try again.",
+        )
     saved = store.add_analyst(user_id, body.platform, handle, url)
     return {"analyst": saved}
 

@@ -209,9 +209,12 @@ def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: 
     }, on_conflict="name").execute()
 
 
-def update_analyst_last_fetched(analyst_id: str) -> None:
+def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
+    """Advance the sync cursor. Pass `at` explicitly to cap it at an earlier point
+    (e.g. a video still awaiting captions) instead of always jumping to now —
+    otherwise the next sync's publishedAfter filter would skip past it forever."""
     service_client().table("analyst_sources").update(
-        {"last_fetched": _now()}
+        {"last_fetched": (at.isoformat() if at else _now())}
     ).eq("id", analyst_id).execute()
 
 

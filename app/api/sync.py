@@ -49,6 +49,7 @@ def sync_all(user_id: str = Depends(get_current_user_id)):
                 "videos_processed": r.videos_processed,
                 "facts_saved": r.facts_saved,
                 "strategies_saved": r.strategies_saved,
+                "pending_captions": r.pending_captions,
                 "errors": r.errors,
             }
             for r in results
@@ -70,6 +71,7 @@ def sync_one(analyst_id: str, user_id: str = Depends(get_current_user_id)):
         "videos_processed": result.videos_processed,
         "facts_saved": result.facts_saved,
         "strategies_saved": result.strategies_saved,
+        "pending_captions": result.pending_captions,
         "errors": result.errors,
     }
 
