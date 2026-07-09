@@ -3,7 +3,7 @@ All Supabase data operations, scoped to a verified user_id.
 Uses the service-role client (bypasses RLS) — callers MUST pass a user_id
 that came from a verified token (see app/auth.py).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from app.supa import service_client
 
 
@@ -239,12 +239,18 @@ def get_analyst_strategies(user_id: str, limit: int = 20, analyst_handle: str | 
     return rows
 
 
-def get_all_analyst_facts(user_id: str, limit: int = 30, analyst_handle: str | None = None) -> list[dict]:
+def get_all_analyst_facts(
+    user_id: str, limit: int = 30, analyst_handle: str | None = None, since_days: int | None = None
+) -> list[dict]:
     """Fetch recent analyst claims across all tickers for a user — used when no ticker is specified.
 
     When analyst_handle is given, filters at the DB level so a "tell me more
     about analyst X" request isn't silently starved by other analysts' more
     recent claims filling up the default `limit`.
+
+    When since_days is given, restricts to claims published in that trailing
+    window (used for "what did my analysts say" — a weekly check-in, not an
+    open-ended archive dump).
     """
     q = service_client().table("fact_ledger").select(
         "ticker, claim, claim_type, source_url, video_title, published_at, "
@@ -252,6 +258,9 @@ def get_all_analyst_facts(user_id: str, limit: int = 30, analyst_handle: str | N
     ).eq("user_id", user_id)
     if analyst_handle:
         q = q.eq("analyst_sources.handle", analyst_handle)
+    if since_days is not None:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
+        q = q.gte("published_at", cutoff)
     res = q.order("published_at", desc=True).limit(limit).execute()
     return res.data or []
 

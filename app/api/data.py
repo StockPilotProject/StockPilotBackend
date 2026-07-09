@@ -102,21 +102,25 @@ def analyst_digest(
     When `analyst` is given, fetches a wider, DB-filtered page scoped to
     that analyst (up to 50 facts / 40 strategies) so a single-analyst
     "detail" request isn't starved by other analysts' more recent activity
-    filling up the default overview `limit`.
+    filling up the default overview `limit`. The general overview (no
+    `analyst` filter) is a weekly check-in: facts are restricted to the
+    last 7 days, and any followed analyst with nothing new in that window
+    still appears with `no_new_videos: true` rather than silently vanishing
+    or showing stale claims from months ago.
     """
     name_filter = analyst.lower() if analyst else None
     if analyst:
         facts = store.get_all_analyst_facts(user_id, limit=50, analyst_handle=analyst)
         strategies = store.get_analyst_strategies(user_id, limit=40, analyst_handle=analyst)
     else:
-        facts = store.get_all_analyst_facts(user_id, limit=limit)
+        facts = store.get_all_analyst_facts(user_id, limit=limit, since_days=7)
         strategies = store.get_analyst_strategies(user_id, limit=20)
 
     grouped: dict[str, dict] = {}
 
     def _bucket(handle: str, platform: str) -> dict:
         return grouped.setdefault(
-            handle, {"handle": handle, "platform": platform, "facts": [], "strategies": []}
+            handle, {"handle": handle, "platform": platform, "facts": [], "strategies": [], "no_new_videos": False}
         )
 
     for f in facts:
@@ -142,6 +146,16 @@ def analyst_digest(
             "description": s.get("description", ""),
             "signal": s.get("signal", ""),
         })
+
+    # Overview mode: surface followed analysts with zero facts in the last 7
+    # days too, so "what did my analysts say" can say "nothing new" instead
+    # of just omitting them.
+    if not analyst:
+        for a in store.get_analysts(user_id):
+            handle = a.get("handle") or "Unknown"
+            bucket = _bucket(handle, a.get("platform", ""))
+            if not bucket["facts"]:
+                bucket["no_new_videos"] = True
 
     return {"analysts": list(grouped.values())}
 

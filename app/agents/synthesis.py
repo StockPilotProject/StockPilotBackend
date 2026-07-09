@@ -27,6 +27,13 @@ Rules:
 - Return exactly ONE object for EACH focus stock listed below. Never return an empty array — if a
   focus stock has thin grounding, still evaluate it with whatever data is present and set
   confidence "low", explaining the limitation in reasoning.
+- CRITICAL: tool outputs are prefixed with their own ticker (e.g. "P (Everpure, Inc.): ...").
+  When writing the object for ticker X, use ONLY the tool outputs prefixed with X. Never pull in
+  or reference a different company than the one you're currently writing about, even if it's more
+  familiar to you or another focus stock's data is nearby in the context — an unfamiliar or
+  thinly-covered ticker is NOT a cue to substitute a better-known company. If a ticker's tool
+  outputs are genuinely thin or missing, say so at "low" confidence rather than filling the gap
+  with anything not present in that ticker's own tool outputs.
 - "signal" is a short neutral phrase describing the market picture, e.g. "consolidating near support",
   "strong momentum with analyst upgrades", "mixed signals — bullish chart, bearish fundamentals".
   Do NOT use "buy", "sell", "hold" language. Describe what is happening, not what to do.

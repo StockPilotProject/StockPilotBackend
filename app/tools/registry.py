@@ -172,24 +172,39 @@ def make_all_analyst_facts_tool(user_id: str):
 
     @tool
     def get_all_analyst_facts() -> str:
-        """Fetch everything ingested from the user's followed analysts: stock-specific claims
-        AND strategies/frameworks they teach. Use when the user asks what an analyst said,
-        e.g. 'summarize what SRxTrades said' or 'what has my analyst been saying'."""
-        facts = _store.get_all_analyst_facts(user_id)
+        """Fetch what the user's followed analysts said THIS WEEK: stock-specific claims from
+        the last 7 days, plus strategies/frameworks they teach (evergreen, not time-boxed).
+        Use when the user asks what an analyst said, e.g. 'summarize what SRxTrades said' or
+        'what has my analyst been saying'. This is a weekly check-in, not a full archive —
+        analysts with nothing new this week are reported as such, not skipped."""
+        analysts = _store.get_analysts(user_id)
+        if not analysts:
+            return "No analysts followed yet. Add one first."
+
+        facts = _store.get_all_analyst_facts(user_id, since_days=7)
         strategies = _store.get_analyst_strategies(user_id)
 
-        if not facts and not strategies:
-            return "No analyst content has been ingested yet. Try syncing your analysts first."
+        facts_by_handle: dict[str, list] = {}
+        for f in facts:
+            handle = (f.get("analyst_sources") or {}).get("handle", "unknown")
+            facts_by_handle.setdefault(handle, []).append(f)
 
-        lines = []
-        if facts:
-            lines.append("Stock-specific claims from your followed analysts:")
-            for f in facts:
-                analyst = (f.get("analyst_sources") or {})
-                handle = analyst.get("handle", "unknown")
+        strategies_by_handle: dict[str, list] = {}
+        for s in strategies:
+            strategies_by_handle.setdefault(s.get("analyst_handle", "unknown"), []).append(s)
+
+        lines = ["What your followed analysts said in the past 7 days:"]
+        for a in analysts:
+            handle = a.get("handle", "unknown")
+            handle_facts = facts_by_handle.get(handle, [])
+            if not handle_facts:
+                lines.append(f"- {handle}: no new videos in the past week.")
+                continue
+            lines.append(f"- {handle}:")
+            for f in handle_facts:
                 pub = (f.get("published_at") or "")[:10]
                 lines.append(
-                    f"- [{handle}] [{f['claim_type'].upper()}] {f['ticker']} ({pub}): {f['claim']}"
+                    f"  - [{f['claim_type'].upper()}] {f['ticker']} ({pub}): {f['claim']}"
                     + (f" | {f['video_title']}" if f.get("video_title") else "")
                 )
 
