@@ -119,6 +119,75 @@ def get_analyst_ratings(ticker: str) -> str:
     return "\n".join(lines) if len(lines) > 1 else f"{ticker}: no analyst ratings available"
 
 
+_MARKET_INDEXES = [("^GSPC", "S&P 500"), ("^DJI", "Dow Jones"), ("^IXIC", "Nasdaq")]
+
+
+@tool
+def get_market_trend() -> str:
+    """Today's overall market picture: S&P 500 / Dow / Nasdaq performance plus general
+    market-wide news (not tied to one stock). Use for broad questions like 'why is the
+    market red today', 'how are stocks doing today', or 'summarize stock news today' —
+    NOT for a question about one specific ticker (use get_news/get_market_data for that)."""
+    lines = ["Major indexes today:"]
+    for symbol, name in _MARKET_INDEXES:
+        try:
+            info = yf.Ticker(symbol).info
+            price = info.get("regularMarketPrice")
+            chg = info.get("regularMarketChangePercent")
+            if price is not None and chg is not None:
+                lines.append(f"- {name}: {price:.2f} ({chg:+.2f}%)")
+            else:
+                lines.append(f"- {name}: no data")
+        except Exception as e:
+            lines.append(f"- {name}: error: {e}")
+
+    try:
+        items = yf.Ticker("^GSPC").news[:6]
+        heads = []
+        for n in items:
+            c = n.get("content", n)
+            title = c.get("title")
+            prov = (c.get("provider") or {}).get("displayName", "") if isinstance(c.get("provider"), dict) else ""
+            if title:
+                heads.append(f"- {title}" + (f" ({prov})" if prov else ""))
+        lines.append("\nGeneral market news:")
+        lines.extend(heads if heads else ["(none)"])
+    except Exception as e:
+        lines.append(f"\nGeneral market news: error: {e}")
+
+    return "\n".join(lines)
+
+
+@tool
+def get_market_movers(category: str = "day_gainers") -> str:
+    """Today's biggest-moving stocks market-wide. category is one of: 'day_gainers'
+    (default, biggest % gains), 'day_losers' (biggest % drops), 'most_actives' (highest
+    trading volume). Use for 'top stocks today', 'what's up big today', 'biggest losers
+    today', 'most active stocks' — NOT for a specific ticker's own performance."""
+    valid = {"day_gainers", "day_losers", "most_actives"}
+    category = category if category in valid else "day_gainers"
+    try:
+        res = yf.screen(category, count=8)
+    except Exception as e:
+        return f"market movers error: {e}"
+    quotes = res.get("quotes", [])
+    if not quotes:
+        return f"No {category.replace('_', ' ')} data available."
+    label = {"day_gainers": "Day gainers", "day_losers": "Day losers", "most_actives": "Most active"}[category]
+    lines = [f"{label} today:"]
+    for q in quotes:
+        symbol = q.get("symbol")
+        name = q.get("shortName", "")
+        pct = q.get("regularMarketChangePercent")
+        price = q.get("regularMarketPrice")
+        if symbol is None:
+            continue
+        pct_str = f"{pct:+.2f}%" if pct is not None else "n/a"
+        price_str = f"${price:.2f}" if price is not None else "n/a"
+        lines.append(f"- {symbol} ({name}): {price_str}, {pct_str}")
+    return "\n".join(lines)
+
+
 @tool
 def get_youtube_transcript(url: str) -> str:
     """Fetch the transcript of a YouTube video (e.g. an analyst's stock video) given its
@@ -226,6 +295,8 @@ TOOLS = [
     get_candles,
     get_news,
     get_analyst_ratings,
+    get_market_trend,
+    get_market_movers,
     get_youtube_transcript,
     identify_candle_patterns,
 ]

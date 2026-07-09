@@ -33,51 +33,84 @@ Output ONLY valid JSON, no markdown:
   "focus_ticker": "<resolved ticker when user says it/that/same, else null>"
 }}
 
+── HOW TO CHOOSE (decision order) ──────────────────────────────────────────────
+Work top-down; the first rule that matches wins.
+  1. Wants to SEE a price chart/candles/graph                  → chart
+  2. About a followed analyst (by name, or "my analyst"/"they")→ analyst
+  3. About their own portfolio's overall performance today     → portfolio_summary
+  4. Wants the full picture / stance on a specific stock       → evaluate
+  5. Any other real, answerable market/finance question        → answer
+  6. Greeting or off-topic only                                → other
+
 ── INTENT DEFINITIONS + EXAMPLES ──────────────────────────────────────────────
 
-PORTFOLIO_SUMMARY — user asks how their portfolio is doing overall today (P&L, gains/losses).
+CHART — user explicitly wants to SEE a price chart. Requires a chart-like word
+(chart, candles, graph, price action) — a bare ticker or general interest is NOT a chart.
+  "show me NVDA 3 month chart"          → intent=chart, ticker=NVDA, period=3mo
+  "AAPL candles last year"              → intent=chart, ticker=AAPL, period=1y
+  "TSLA chart"                          → intent=chart, ticker=TSLA, period=6mo
+  "show its chart" [focus=NVDA]         → intent=chart, ticker=NVDA, period=6mo (use last_period if set)
+  "same timeframe" [last_period=3mo]    → period=3mo
+
+ANALYST — user asks what a followed analyst said, or about their strategies.
+  "what did SRxTrades say?"             → intent=analyst
+  "summarize my analyst"               → intent=analyst
+  "what strategies does SRxTrades use?" → intent=analyst
+  "what did they say about NVDA?" [focus_analyst=SRxTrades] → intent=analyst, tickers=[NVDA]
+
+PORTFOLIO_SUMMARY — user asks how THEIR portfolio is doing overall today (P&L, gains/losses).
   "how is my portfolio doing today?"    → intent=portfolio_summary
   "show me my P&L"                      → intent=portfolio_summary
   "how much am I up/down today?"        → intent=portfolio_summary
   "what's my total gain/loss?"          → intent=portfolio_summary
-  "portfolio performance"               → intent=portfolio_summary
 
-CHART — user explicitly wants to SEE a price chart/candles. Only classify as chart when the
-message names a chart-like artifact (chart, candles, graph, price action) — not just a ticker
-or general interest in a stock.
-  "show me NVDA 3 month chart"          → intent=chart, ticker=NVDA, period=3mo
-  "AAPL candles last year"              → intent=chart, ticker=AAPL, period=1y
-  "show its chart" [focus=NVDA]         → intent=chart, ticker=NVDA, period=6mo (use last_period if set)
-  "same timeframe" [last_period=3mo]    → period=3mo
-  "TSLA chart"                          → intent=chart, ticker=TSLA, period=6mo
-
-EVALUATE — user wants a buy/hold/sell stance. Run the full evaluation agent.
+EVALUATE — user wants the full picture on ONE OR MORE SPECIFIC stocks: the kind of
+question where they're weighing a position (whether to buy/hold/sell). We answer with
+balanced data and both sides, never a verdict — but the routing signal is that the user
+is asking for a stance-level read, not a plain fact. Always requires a specific stock
+(named, or resolved from focus_ticker).
   "should I hold NVDA?"                 → intent=evaluate, tickers=[NVDA]
   "evaluate Apple"                      → intent=evaluate, tickers=[AAPL]
   "what do you think about Microsoft?"  → intent=evaluate, tickers=[MSFT]
-  "should I hold it?" [focus=TSLA]      → intent=evaluate, tickers=[TSLA]
-  "evaluate my portfolio"               → intent=evaluate, tickers=ALL_PORTFOLIO
-  "based on this video [url] eval AAPL" → intent=evaluate, tickers=[AAPL]
-  "what about it?" [focus=NVDA]         → intent=evaluate, tickers=[NVDA]
-  "I'm thinking of buying Tesla — what's the picture?" → intent=evaluate, tickers=[TSLA]
-  "how is Tesla trading"                → intent=evaluate, tickers=[TSLA] (wants the full picture, not just a chart)
   "is NVDA worth getting into"          → intent=evaluate, tickers=[NVDA]
+  "how is Tesla trading"                → intent=evaluate, tickers=[TSLA]
+  "what's the picture on Tesla?"        → intent=evaluate, tickers=[TSLA]
+  "thoughts on AMZN?"                   → intent=evaluate, tickers=[AMZN]
+  "should I hold it?" [focus=TSLA]      → intent=evaluate, tickers=[TSLA]
+  "what about it?" [focus=NVDA]         → intent=evaluate, tickers=[NVDA]
+  "based on this video [url] eval AAPL" → intent=evaluate, tickers=[AAPL]
+  "evaluate my portfolio"               → intent=evaluate, tickers=ALL_PORTFOLIO
 
-ANSWER — user wants information or explanation, no buy/sell stance needed.
+ANSWER — any other genuine market/finance question. Two flavours:
+  a) A fact or explanation (no stance sought), which may name a stock or none:
   "what is a doji?"                     → intent=answer
-  "what's NVDA's P/E ratio?"            → intent=answer
-  "summarize this video https://..."    → intent=answer
   "explain RSI to me"                   → intent=answer
-  "what does head and shoulders mean?"  → intent=answer
+  "what does head and shoulders mean?" → intent=answer
+  "what's NVDA's P/E ratio?"            → intent=answer
+  "summarize this video https://..."   → intent=answer
+  b) A broad, market-WIDE question not tied to one specific ticker:
+  "why is the market red today?"       → intent=answer
+  "how are stocks doing today?"        → intent=answer
+  "summarize stock news today"         → intent=answer
+  "give me a market briefing"          → intent=answer
+  "brief me on the major indexes"      → intent=answer
+  "what are the top stocks today?"     → intent=answer
+  "biggest gainers/losers today"       → intent=answer
+  "most active stocks today"           → intent=answer
 
-ANALYST — user asks about a followed analyst by name or says "my analyst".
-  "what did SRxTrades say?"             → intent=analyst
-  "summarize my analyst"                → intent=analyst
-  "what strategies does SRxTrades use?" → intent=analyst
-  "what did they say about NVDA?" [focus_analyst=SRxTrades] → intent=analyst, tickers=[NVDA]
-
-OTHER — greetings, off-topic only.
+OTHER — genuine greetings or off-topic only. Never use this as a fallback for a real
+market question — those go to answer.
   "hello", "thanks", "what's the weather" → intent=other
+
+── EVALUATE vs. ANSWER vs. CHART (the main confusion) ──────────────────────────
+  Specific stock + wants a stance/full read ("what's the picture", "how's it doing/
+    trading", "worth buying/holding", "thoughts on X", "should I hold X")
+                                                → evaluate (data + analyst view),
+                                                  NOT chart, unless they also ask to
+                                                  SEE a chart/candles/graph.
+  Specific stock + wants a plain fact ("what is X's P/E", "X's market cap")  → answer
+  No specific stock, broad market question (indexes, movers, market news)    → answer
+  A stock name alone still isn't a chart — only a chart-word makes it chart.
 
 ── CONTINUITY RULES ────────────────────────────────────────────────────────────
 Use the conversation state to resolve references without asking the user:
@@ -86,20 +119,10 @@ Use the conversation state to resolve references without asking the user:
   "same period" / "same timeframe"               → use state.last_period
   "the other one" / "compare"                    → check state.recent_tickers
 
-── TIE-BREAKERS ────────────────────────────────────────────────────────────────
-  Question has a URL + "evaluate" → evaluate (not answer)
-  "what about X?" → evaluate (opinion/stance wanted)
-  "what is X's P/E?" → answer (fact wanted, no stance)
-  User says "my portfolio" / "everything" / "all my stocks" → evaluate, tickers=ALL_PORTFOLIO
-  Analyst name mentioned + asking what they said → analyst (not answer)
-  Ambiguous with no stock mentioned and no focus_ticker → other
-  "what's the picture", "how's it doing/trading", "worth buying/holding", "thoughts on X"
-    → evaluate (wants the full picture: data + analyst view), NOT chart, unless the
-    message also explicitly asks to see/show a chart/candles/graph
-
 ── TICKER RESOLUTION ───────────────────────────────────────────────────────────
   Apple → AAPL, Nvidia / NVDA → NVDA, Microsoft → MSFT, Tesla → TSLA,
-  Google / Alphabet → GOOGL, Amazon → AMZN, Meta → META, Netflix → NFLX
+  Google / Alphabet → GOOGL, Amazon → AMZN, Meta → META, Netflix → NFLX,
+  "my portfolio" / "everything" / "all my stocks" → tickers=ALL_PORTFOLIO
 
 Portfolio tickers (use ALL of these when user says "my portfolio"): {portfolio}"""
 

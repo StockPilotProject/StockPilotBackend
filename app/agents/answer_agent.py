@@ -29,7 +29,12 @@ Other guidance:
 - If the user provides an explicit YouTube URL or says "this video" / "the above video",
   call get_youtube_transcript on that URL.
 - For stock-specific questions about a named ticker, call get_analyst_facts(ticker).
-- Use get_market_data, get_news, get_analyst_ratings for live market questions.
+- Use get_market_data, get_news, get_analyst_ratings for live market questions about one stock.
+- For broad, no-specific-stock questions (why is the market red/up today, summarize stock
+  news today, how are stocks doing today), call get_market_trend for index levels + general
+  market news. For "top stocks"/"biggest gainers or losers"/"most active" questions, call
+  get_market_movers (category: day_gainers, day_losers, or most_actives — pick based on
+  what's asked, default day_gainers).
 - For general concept questions (what is a doji?), answer directly without tools.
 - Be factual and concise. Not financial advice."""
 
