@@ -6,6 +6,7 @@ bundle the synthesis step reasons over.
 Adding a new capability = adding a @tool here and listing it in TOOLS.
 """
 import logging
+from datetime import datetime, timezone
 import yfinance as yf
 from langchain_core.tools import tool
 from app.tools.youtube import get_transcript
@@ -120,6 +121,102 @@ def get_analyst_ratings(ticker: str) -> str:
 
 
 _MARKET_INDEXES = [("^GSPC", "S&P 500"), ("^DJI", "Dow Jones"), ("^IXIC", "Nasdaq")]
+_MOVER_LABELS = {"day_gainers": "Day gainers", "day_losers": "Day losers", "most_actives": "Most active"}
+
+
+# ── Structured data helpers (shared by the @tool text versions below AND the
+# market_brief agent, which needs real structured fields, not flattened text) ──
+
+def fetch_index_data() -> list[dict]:
+    """[{symbol, name, price, change_pct}] for the major US indexes. change_pct/price
+    are None on a per-index fetch failure rather than dropping the row."""
+    out = []
+    for symbol, name in _MARKET_INDEXES:
+        try:
+            info = yf.Ticker(symbol).info
+            out.append({
+                "symbol": symbol,
+                "name": name,
+                "price": info.get("regularMarketPrice"),
+                "change_pct": info.get("regularMarketChangePercent"),
+            })
+        except Exception:
+            out.append({"symbol": symbol, "name": name, "price": None, "change_pct": None})
+    return out
+
+
+def fetch_market_news(limit: int = 8) -> list[dict]:
+    """[{title, source, summary, url, published_at}] general market-wide news."""
+    try:
+        items = yf.Ticker("^GSPC").news[:limit]
+    except Exception:
+        return []
+    out = []
+    for n in items:
+        c = n.get("content", n)
+        title = c.get("title")
+        if not title:
+            continue
+        out.append({
+            "title": title,
+            "source": (c.get("provider") or {}).get("displayName", ""),
+            "summary": c.get("summary", ""),
+            "url": (c.get("clickThroughUrl") or c.get("canonicalUrl") or {}).get("url"),
+            "published_at": c.get("pubDate"),
+        })
+    return out
+
+
+def fetch_market_movers(category: str = "day_gainers", count: int = 8) -> list[dict]:
+    """[{symbol, name, price, change_pct}] for a yfinance predefined screener category."""
+    category = category if category in _MOVER_LABELS else "day_gainers"
+    try:
+        res = yf.screen(category, count=count)
+    except Exception:
+        return []
+    out = []
+    for q in res.get("quotes", []):
+        symbol = q.get("symbol")
+        if not symbol:
+            continue
+        out.append({
+            "symbol": symbol,
+            "name": q.get("shortName", ""),
+            "price": q.get("regularMarketPrice"),
+            "change_pct": q.get("regularMarketChangePercent"),
+        })
+    return out
+
+
+def fetch_earnings_report(ticker: str, within_days: int = 10) -> dict | None:
+    """Most recent earnings report for `ticker` if it fell within the last `within_days`
+    days, else None (so callers can skip tickers with nothing recent to show)."""
+    try:
+        ed = yf.Ticker(ticker).get_earnings_dates(limit=4)
+    except Exception:
+        return None
+    if ed is None or ed.empty:
+        return None
+    now = datetime.now(timezone.utc)
+    for report_date, row in ed.iterrows():
+        reported = row.get("Reported EPS")
+        if reported is None or (hasattr(reported, "__class__") and str(reported) == "nan"):
+            continue
+        dt = report_date.to_pydatetime()
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if (now - dt).days > within_days or dt > now:
+            continue
+        estimate = row.get("EPS Estimate")
+        surprise = row.get("Surprise(%)")
+        return {
+            "ticker": ticker,
+            "date": dt.date().isoformat(),
+            "eps_estimate": float(estimate) if estimate is not None and str(estimate) != "nan" else None,
+            "eps_actual": float(reported),
+            "surprise_pct": float(surprise) if surprise is not None and str(surprise) != "nan" else None,
+        }
+    return None
 
 
 @tool
@@ -129,31 +226,18 @@ def get_market_trend() -> str:
     market red today', 'how are stocks doing today', or 'summarize stock news today' —
     NOT for a question about one specific ticker (use get_news/get_market_data for that)."""
     lines = ["Major indexes today:"]
-    for symbol, name in _MARKET_INDEXES:
-        try:
-            info = yf.Ticker(symbol).info
-            price = info.get("regularMarketPrice")
-            chg = info.get("regularMarketChangePercent")
-            if price is not None and chg is not None:
-                lines.append(f"- {name}: {price:.2f} ({chg:+.2f}%)")
-            else:
-                lines.append(f"- {name}: no data")
-        except Exception as e:
-            lines.append(f"- {name}: error: {e}")
+    for idx in fetch_index_data():
+        if idx["price"] is not None and idx["change_pct"] is not None:
+            lines.append(f"- {idx['name']}: {idx['price']:.2f} ({idx['change_pct']:+.2f}%)")
+        else:
+            lines.append(f"- {idx['name']}: no data")
 
-    try:
-        items = yf.Ticker("^GSPC").news[:6]
-        heads = []
-        for n in items:
-            c = n.get("content", n)
-            title = c.get("title")
-            prov = (c.get("provider") or {}).get("displayName", "") if isinstance(c.get("provider"), dict) else ""
-            if title:
-                heads.append(f"- {title}" + (f" ({prov})" if prov else ""))
-        lines.append("\nGeneral market news:")
-        lines.extend(heads if heads else ["(none)"])
-    except Exception as e:
-        lines.append(f"\nGeneral market news: error: {e}")
+    news = fetch_market_news(6)
+    lines.append("\nGeneral market news:")
+    if news:
+        lines.extend(f"- {n['title']}" + (f" ({n['source']})" if n["source"] else "") for n in news)
+    else:
+        lines.append("(none)")
 
     return "\n".join(lines)
 
@@ -164,28 +248,32 @@ def get_market_movers(category: str = "day_gainers") -> str:
     (default, biggest % gains), 'day_losers' (biggest % drops), 'most_actives' (highest
     trading volume). Use for 'top stocks today', 'what's up big today', 'biggest losers
     today', 'most active stocks' — NOT for a specific ticker's own performance."""
-    valid = {"day_gainers", "day_losers", "most_actives"}
-    category = category if category in valid else "day_gainers"
-    try:
-        res = yf.screen(category, count=8)
-    except Exception as e:
-        return f"market movers error: {e}"
-    quotes = res.get("quotes", [])
-    if not quotes:
+    category = category if category in _MOVER_LABELS else "day_gainers"
+    movers = fetch_market_movers(category, count=8)
+    if not movers:
         return f"No {category.replace('_', ' ')} data available."
-    label = {"day_gainers": "Day gainers", "day_losers": "Day losers", "most_actives": "Most active"}[category]
-    lines = [f"{label} today:"]
-    for q in quotes:
-        symbol = q.get("symbol")
-        name = q.get("shortName", "")
-        pct = q.get("regularMarketChangePercent")
-        price = q.get("regularMarketPrice")
-        if symbol is None:
-            continue
-        pct_str = f"{pct:+.2f}%" if pct is not None else "n/a"
-        price_str = f"${price:.2f}" if price is not None else "n/a"
-        lines.append(f"- {symbol} ({name}): {price_str}, {pct_str}")
+    lines = [f"{_MOVER_LABELS[category]} today:"]
+    for m in movers:
+        pct_str = f"{m['change_pct']:+.2f}%" if m["change_pct"] is not None else "n/a"
+        price_str = f"${m['price']:.2f}" if m["price"] is not None else "n/a"
+        lines.append(f"- {m['symbol']} ({m['name']}): {price_str}, {pct_str}")
     return "\n".join(lines)
+
+
+@tool
+def get_earnings_report(ticker: str) -> str:
+    """Most recent earnings report for a ticker, if it reported within the last 10 days:
+    EPS actual vs. estimate and the surprise %. Returns a clear 'nothing recent' message
+    otherwise. Use when a stock in the news/discussion may have just reported earnings."""
+    report = fetch_earnings_report(ticker)
+    if not report:
+        return f"{ticker}: no earnings report in the last 10 days."
+    beat_miss = "beat" if (report["surprise_pct"] or 0) >= 0 else "missed"
+    return (
+        f"{ticker} reported {report['date']}: EPS ${report['eps_actual']:.2f} vs. "
+        f"${report['eps_estimate']:.2f} estimate"
+        + (f" ({beat_miss} by {abs(report['surprise_pct']):.1f}%)" if report["surprise_pct"] is not None else "")
+    )
 
 
 @tool
@@ -297,6 +385,7 @@ TOOLS = [
     get_analyst_ratings,
     get_market_trend,
     get_market_movers,
+    get_earnings_report,
     get_youtube_transcript,
     identify_candle_patterns,
 ]
