@@ -1,15 +1,21 @@
 """
-Intent router — classifies a message into one of 5 intents and extracts entities.
+Intent router — classifies a message into one of 7 intents and extracts entities.
 
 Uses a ConversationState object (not raw history) for continuity — ~30 tokens instead
 of hundreds. The static system prompt is cacheable; only the state + message are dynamic.
 
 Intents:
-  chart    → render a candlestick chart
-  evaluate → run full evaluation agent (market data + analyst ratings + candle patterns)
-  answer   → informational question, answer agent with live tools
-  analyst  → question about a followed analyst by name
-  other    → greetings / off-topic
+  chart         → render a candlestick chart
+  evaluate      → run full evaluation agent (market data + analyst ratings + candle patterns)
+  answer        → informational question, answer agent with live tools
+  market_brief  → broad market-wide question (indexes/movers/general news), structured card
+  analyst       → question about a followed analyst by name
+  portfolio_summary → user's own portfolio performance today
+  other         → greetings / off-topic
+
+Note: "research" (stock the user doesn't own) is NOT classified here — the /route
+endpoint (app/api/intent.py) derives it from "evaluate" server-side based on portfolio
+membership, since the LLM doesn't reliably know what the user owns.
 """
 import json
 import re
@@ -26,7 +32,7 @@ ROUTER_SYSTEM = """You are StockPilot's intent router. Classify the user's messa
 
 Output ONLY valid JSON, no markdown:
 {{
-  "intent": "portfolio_summary" | "chart" | "evaluate" | "answer" | "analyst" | "other",
+  "intent": "portfolio_summary" | "chart" | "evaluate" | "answer" | "market_brief" | "analyst" | "other",
   "ticker": "<ticker for chart, else null>",
   "period": "1mo" | "3mo" | "6mo" | "1y" | "2y" | "5y" | "ytd" | "max",
   "tickers": ["<tickers for evaluate>"],
@@ -39,8 +45,10 @@ Work top-down; the first rule that matches wins.
   2. About a followed analyst (by name, or "my analyst"/"they")→ analyst
   3. About their own portfolio's overall performance today     → portfolio_summary
   4. Wants the full picture / stance on a specific stock       → evaluate
-  5. Any other real, answerable market/finance question        → answer
-  6. Greeting or off-topic only                                → other
+  5. Broad market-wide question, no specific stock (indexes,
+     today's movers, or general market/news) — ANY phrasing    → market_brief
+  6. Any other real, answerable market/finance question        → answer
+  7. Greeting or off-topic only                                → other
 
 ── INTENT DEFINITIONS + EXAMPLES ──────────────────────────────────────────────
 
@@ -81,35 +89,44 @@ is asking for a stance-level read, not a plain fact. Always requires a specific 
   "based on this video [url] eval AAPL" → intent=evaluate, tickers=[AAPL]
   "evaluate my portfolio"               → intent=evaluate, tickers=ALL_PORTFOLIO
 
-ANSWER — any other genuine market/finance question. Two flavours:
-  a) A fact or explanation (no stance sought), which may name a stock or none:
+MARKET_BRIEF — a broad, market-WIDE question, NOT about one specific stock: index
+levels/trend, today's biggest movers, or general market/financial news. Judge by
+MEANING, not exact wording — any way of asking for this counts, including ones not
+listed here:
+  "why is the market red today?"        → intent=market_brief
+  "how are stocks doing today?"         → intent=market_brief
+  "summarize the news"                  → intent=market_brief
+  "summarize stock news today"          → intent=market_brief
+  "what's the latest news?"             → intent=market_brief
+  "what's happening in the news today?" → intent=market_brief
+  "give me a market briefing"           → intent=market_brief
+  "brief me on the major indexes"       → intent=market_brief
+  "what are the top stocks today?"      → intent=market_brief
+  "biggest gainers/losers today"        → intent=market_brief
+  "most active stocks today"            → intent=market_brief
+
+ANSWER — a fact or explanation about something specific, no stance sought. May name
+a stock (a plain fact about it) or be a general concept question — but NOT the
+broad market-wide questions above, those are market_brief.
   "what is a doji?"                     → intent=answer
   "explain RSI to me"                   → intent=answer
-  "what does head and shoulders mean?" → intent=answer
+  "what does head and shoulders mean?"  → intent=answer
   "what's NVDA's P/E ratio?"            → intent=answer
-  "summarize this video https://..."   → intent=answer
-  b) A broad, market-WIDE question not tied to one specific ticker:
-  "why is the market red today?"       → intent=answer
-  "how are stocks doing today?"        → intent=answer
-  "summarize stock news today"         → intent=answer
-  "give me a market briefing"          → intent=answer
-  "brief me on the major indexes"      → intent=answer
-  "what are the top stocks today?"     → intent=answer
-  "biggest gainers/losers today"       → intent=answer
-  "most active stocks today"           → intent=answer
+  "summarize this video https://..."    → intent=answer
 
 OTHER — genuine greetings or off-topic only. Never use this as a fallback for a real
-market question — those go to answer.
+market question — those go to market_brief or answer.
   "hello", "thanks", "what's the weather" → intent=other
 
-── EVALUATE vs. ANSWER vs. CHART (the main confusion) ──────────────────────────
+── EVALUATE vs. ANSWER vs. MARKET_BRIEF vs. CHART (the main confusion) ─────────
   Specific stock + wants a stance/full read ("what's the picture", "how's it doing/
     trading", "worth buying/holding", "thoughts on X", "should I hold X")
                                                 → evaluate (data + analyst view),
                                                   NOT chart, unless they also ask to
                                                   SEE a chart/candles/graph.
   Specific stock + wants a plain fact ("what is X's P/E", "X's market cap")  → answer
-  No specific stock, broad market question (indexes, movers, market news)    → answer
+  No specific stock, broad market question (indexes, movers, market news, general
+    news) in ANY phrasing                                            → market_brief
   A stock name alone still isn't a chart — only a chart-word makes it chart.
 
 ── CONTINUITY RULES ────────────────────────────────────────────────────────────
@@ -168,7 +185,7 @@ def route(
         logger.error("Router failed, defaulting to evaluate: %s", e)
         return {"intent": "evaluate", "ticker": None, "period": "6mo", "tickers": portfolio_tickers}
 
-    intent = data.get("intent") if data.get("intent") in ("portfolio_summary", "chart", "evaluate", "answer", "analyst", "other") else "answer"
+    intent = data.get("intent") if data.get("intent") in ("portfolio_summary", "chart", "evaluate", "answer", "market_brief", "analyst", "other") else "answer"
     period = data.get("period") if data.get("period") in VALID_PERIODS else "6mo"
     ticker = (str(data["ticker"]).upper().strip() if data.get("ticker") else None)
     tickers = [str(t).upper() for t in (data.get("tickers") or [])]
