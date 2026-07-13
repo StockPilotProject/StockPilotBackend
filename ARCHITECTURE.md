@@ -168,6 +168,17 @@ sources (video transcripts, "explain X").
   Cloud Scheduler to cut Cloud Run always-on cost.
 - `get_analysts()` selects `last_fetched` explicitly — a prior bug omitted
   it and the UI always showed "Never synced" even after a successful sync.
+- **Transcript IP blocking (prod gotcha):** YouTube blocks most cloud/
+  datacenter IP ranges from fetching transcripts, so on Cloud Run
+  `youtube-transcript-api` raises `RequestBlocked`/`IpBlocked` and sync
+  ingests 0 facts even though it "runs." `app/tools/youtube.py` now (a) raises
+  a dedicated `TranscriptBlocked` so sync reports it as an error instead of
+  mislabeling every video "captions not ready yet" and holding the cursor
+  forever, and (b) routes requests through a residential proxy when
+  `WEBSHARE_PROXY_USERNAME/PASSWORD` (or `YT_TRANSCRIPT_PROXY_HTTP/HTTPS`) are
+  set — required in prod, unset for local dev. On a block, sync aborts the run
+  and leaves `last_fetched` untouched so the window is re-processed once a
+  proxy is configured.
 
 ### Portfolio / brokers
 - Holdings: `manual` source or `broker:<name>` source, unique on

@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timezone
 from googleapiclient.discovery import build
 
-from app.tools.youtube import get_transcript
+from app.tools.youtube import get_transcript, TranscriptBlocked
 
 logger = logging.getLogger(__name__)
 
@@ -126,10 +126,16 @@ def fetch_new_videos(channel_url: str, since: datetime | None) -> list[dict]:
 
 
 def fetch_transcript_for_video(video_url: str) -> str | None:
-    """Return transcript text for a video URL, or None if unavailable."""
+    """Return transcript text for a video URL, or None if unavailable.
+
+    Raises TranscriptBlocked when YouTube blocks the request (IP throttling) —
+    the caller must treat that as an infrastructure error, not "no captions."
+    """
     try:
         _, text = get_transcript(video_url)
         return text
+    except TranscriptBlocked:
+        raise
     except Exception as e:
         logger.warning("transcript unavailable for %s: %s", video_url, e)
         return None

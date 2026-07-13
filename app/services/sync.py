@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
 from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_video
+from app.tools.youtube import TranscriptBlocked
 from app import store
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,18 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
             logger.info("sync | already ingested %s, skipping", video["video_id"])
             continue
 
-        transcript = fetch_transcript_for_video(video["video_url"])
+        try:
+            transcript = fetch_transcript_for_video(video["video_url"])
+        except TranscriptBlocked as e:
+            # YouTube is blocking this server's IP. Every remaining video in this
+            # run will hit the same wall, so stop now and leave last_fetched
+            # untouched — once a residential proxy is configured, the next sync
+            # re-checks this same window instead of having silently skipped past
+            # these videos. Report it so it doesn't look like "0 new videos."
+            result.errors.append(f"Transcript fetch blocked by YouTube (IP throttled): {e}")
+            logger.error("sync | %s: transcript fetch blocked, aborting run: %s", analyst["handle"], e)
+            return result
+
         if not transcript:
             published_at = video.get("published_at")
             if published_at and now - published_at < _TRANSCRIPT_GRACE_PERIOD:
