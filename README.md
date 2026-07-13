@@ -167,6 +167,10 @@ cp .env.example .env
 #   SYNC_CRON_ENABLED     — must be "true" for POST /api/sync/cron to run (default: disabled)
 #   SYNC_CRON_SECRET      — shared secret for POST /api/sync/cron (GCP Cloud Scheduler)
 #   CORS_ORIGINS          — comma-separated frontend origin(s) allowed to call this API
+#   WEBSHARE_PROXY_USERNAME / WEBSHARE_PROXY_PASSWORD
+#                         — residential proxy for YouTube transcript fetches.
+#                           REQUIRED in any cloud deploy (Cloud Run), optional
+#                           locally. See "Transcript fetching" under Deployment.
 
 uvicorn app.main:app --port 8000
 # Runs on http://localhost:8000
@@ -198,8 +202,31 @@ gcloud run deploy stockpilot-backend \
   --allow-unauthenticated \
   --set-env-vars="CORS_ORIGINS=https://your-frontend-origin"
 # then set the remaining secrets (GOOGLE_API_KEY, SUPABASE_URL,
-# SUPABASE_SERVICE_KEY, YOUTUBE_API_KEY, SYNC_CRON_SECRET) via
+# SUPABASE_SERVICE_KEY, YOUTUBE_API_KEY, SYNC_CRON_SECRET,
+# WEBSHARE_PROXY_USERNAME, WEBSHARE_PROXY_PASSWORD) via
 # `gcloud run services update ... --set-secrets` from Secret Manager
+```
+
+### Transcript fetching (required for analyst sync in the cloud)
+
+YouTube blocks transcript requests from most cloud/datacenter IP ranges,
+including Cloud Run. Without a proxy, analyst sync still finds new videos but
+**silently fetches zero transcripts** — so no facts or strategies are saved,
+and on-demand "Sync all / Sync channel" appears to do nothing (the sync API
+now reports a `Transcript fetch blocked by YouTube (IP throttled)` error
+instead of failing silently). Route these requests through a residential
+proxy — this is a proxy service, **not** a GCP cost; [Webshare](https://www.webshare.io)'s
+free tier (10 proxies, ~1 GB/month) is plenty, since transcript text is only
+a few KB per video. Local dev needs nothing set (a residential home IP isn't
+blocked).
+
+```bash
+# Store the Webshare credentials in Secret Manager, then wire them in:
+gcloud run services update stockpilot-backend --region us-central1 \
+  --set-secrets="WEBSHARE_PROXY_USERNAME=webshare-proxy-username:latest,\
+WEBSHARE_PROXY_PASSWORD=webshare-proxy-password:latest"
+# Alternatively, any generic proxy works via YT_TRANSCRIPT_PROXY_HTTP /
+# YT_TRANSCRIPT_PROXY_HTTPS (see .env.example).
 ```
 
 ### CORS
