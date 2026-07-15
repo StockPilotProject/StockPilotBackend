@@ -221,9 +221,12 @@ a few KB per video. Local dev needs nothing set (a residential home IP isn't
 blocked).
 
 ```bash
-# Store the Webshare credentials in Secret Manager, then wire them in:
+# Store the Webshare credentials in Secret Manager, then wire them in.
+# NOTE: --update-secrets (additive), NOT --set-secrets — the latter replaces
+# the service's entire secret set and would drop the existing GOOGLE_API_KEY /
+# SUPABASE_* / YOUTUBE_API_KEY / SYNC_CRON_SECRET bindings.
 gcloud run services update stockpilot-backend --region us-central1 \
-  --set-secrets="WEBSHARE_PROXY_USERNAME=webshare-proxy-username:latest,\
+  --update-secrets="WEBSHARE_PROXY_USERNAME=webshare-proxy-username:latest,\
 WEBSHARE_PROXY_PASSWORD=webshare-proxy-password:latest"
 # Alternatively, any generic proxy works via YT_TRANSCRIPT_PROXY_HTTP /
 # YT_TRANSCRIPT_PROXY_HTTPS (see .env.example).
