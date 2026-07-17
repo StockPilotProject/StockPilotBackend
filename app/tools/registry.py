@@ -12,6 +12,7 @@ from langchain_core.tools import tool
 from app.tools.youtube import get_transcript
 from app.config import LLM
 from app.tools.candle_patterns import identify_patterns
+from app.tools.underlying_context import get_underlying_context, _action_label, _clean_recommendation_key
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ def get_analyst_ratings(ticker: str) -> str:
         return f"{ticker}: ratings error: {e}"
 
     lines = [f"{ticker} analyst consensus:"]
-    rec = info.get("recommendationKey")
+    rec = _clean_recommendation_key(info.get("recommendationKey"))
     n = info.get("numberOfAnalystOpinions")
     if rec:
         lines.append(f"- rating: {rec}" + (f" ({n} analysts)" if n else ""))
@@ -111,7 +112,7 @@ def get_analyst_ratings(ticker: str) -> str:
             recent = ud.head(3)
             changes = []
             for date, row in recent.iterrows():
-                changes.append(f"{str(date)[:10]} {row['Firm']}: {row['ToGrade']} ({row['Action']})")
+                changes.append(f"{str(date)[:10]} {row['Firm']}: {row['ToGrade']} ({_action_label(row['Action'])})")
             if changes:
                 lines.append("- recent changes: " + "; ".join(changes))
     except Exception:
@@ -379,6 +380,7 @@ def make_all_analyst_facts_tool(user_id: str):
 
 
 TOOLS = [
+    get_underlying_context,
     get_market_data,
     get_candles,
     get_news,

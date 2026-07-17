@@ -1,7 +1,7 @@
 from typing import Any, List, Optional
 from langgraph.graph import MessagesState
 from app.models.portfolio import Portfolio
-from app.models.evaluation import StockEvaluation
+from app.models.analysis import AnalysisResult
 from app.models.market_data import MarketData
 
 
@@ -13,7 +13,7 @@ class AgentState(MessagesState):
     youtube_source: Optional[str]         # original YouTube URL if context came from a video
     tickers_of_interest: List[str]        # tickers identified as relevant to the context
     market_data: List[MarketData]         # live market data fetched per ticker
-    evaluations: List[StockEvaluation]    # accumulated per-stock evaluations
+    evaluations: List[AnalysisResult]     # accumulated per-stock evaluations
     invalid_tickers: List[str]            # tickers that failed yfinance lookup
     hops: int                             # tool-calling loop counter (bounded)
     _tools: Optional[List[Any]]           # user-scoped tool list (set by context_agent)

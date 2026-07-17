@@ -1,42 +1,104 @@
 """
 Research agent — for stocks the user is considering buying (not in portfolio).
-Returns market context + analyst sentiment without a buy/hold/sell verdict.
-Uses the same tools as the evaluation agent but a different synthesis prompt.
+Gathers live context via a bounded tool-calling loop, then synthesizes a structured
+AnalysisResult per stock (kind="research" — same template as the evaluate flow, see
+synthesis.py, no buy/sell verdict). Unlike the evaluate flow, this one takes conversation
+history so follow-up questions ("give me detailed news on that", "how were recent
+earnings") stay grounded in what was already discussed.
 """
+import json
+import re
 import logging
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
 from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool
+from app.agents.detail_extraction import extract_detail
+from app.models.analysis import AnalysisResult
 
 logger = logging.getLogger(__name__)
 MAX_HOPS = 4
 
-RESEARCH_SYSTEM = """You are StockPilot's market research assistant. The user is researching a stock
-they don't yet own. Your job is to give them objective market context — NOT a buy/sell recommendation.
+RESEARCH_SYSTEM = """You are StockPilot's market research assistant, gathering data by calling tools.
+The user is researching a stock they don't yet own. You do NOT answer yourself — another step
+turns what you gather into the final response.
 
-For the stock(s) mentioned, gather and summarize:
-1. Current price and recent trend (use get_market_data and get_candles)
-2. Wall Street analyst sentiment (use get_analyst_ratings)
-3. What followed analysts say about it, if anything (use get_analyst_facts)
-4. Relevant recent news (use get_news if helpful)
+REQUIRED for EVERY focus stock — call ALL of these:
+  1. get_underlying_context   — price, fundamentals, analyst consensus + price targets, next
+                                 earnings date, VIX regime, curated news (the primary grounding —
+                                 do NOT also call get_market_data/get_analyst_ratings/get_news,
+                                 this tool replaces all three)
+  2. identify_candle_patterns — recent candlestick patterns and what the chart is doing
+  3. get_analyst_facts        — what followed analysts say about it, if anything
 
-Respond in clear prose. Cover: what the price is doing, what analysts think,
-any relevant momentum or red flags. End with a balanced summary of the bull and
-bear case based on the data — no personal stance, no "you should buy/sell"."""
+Then add context when relevant to the specific question being asked:
+- get_earnings_report if the user asks how recent earnings looked.
+- get_candles for a longer/different period than identify_candle_patterns already covers, only
+  if the user asks about a specific timeframe.
+- get_youtube_transcript if the user references a video."""
+
+RESEARCH_SYNTH_PROMPT = """You are StockPilot's market research assistant. Using ONLY the gathered
+context below, the user's current question, and the conversation history for continuity, produce a
+structured research summary for each focus stock. NOT a buy/sell recommendation.
+
+Respond with ONLY a JSON array (no markdown), one object per focus stock:
+[{"ticker": "...", "overview": "...", "bull_case": "...", "bear_case": "...",
+  "detailed_analysis": "...", "volatility_summary": "...", "confidence": "medium"}]
+
+confidence is exactly one of: low, medium, high
+
+Rules:
+- Return exactly ONE object for EACH focus stock.
+- "overview": 2-4 sentences — current price, what the company does, and whatever is most relevant
+  to the CURRENT question. If this is a follow-up asking for something specific (e.g. "detailed
+  news", "how were recent earnings"), lead the overview with that.
+- "bull_case"/"bear_case": grounded in the gathered data, balanced, no personal stance. Reference
+  specific numbers and facts, not generic language.
+- "detailed_analysis": a longer synthesis (5-8 sentences, or two short paragraphs) that weaves
+  together price action & technical patterns, what Wall Street and the user's followed analysts
+  think, fundamentals context (P/E, forward P/E, beta), and what recent news implies — more
+  thorough than overview/bull/bear, one coherent narrative (the UI already has separate sections
+  for metrics/ratings/patterns/news — don't just repeat their raw numbers, connect them). Do NOT
+  cover volatility/VIX/earnings-timing here — that goes in "volatility_summary" below.
+- "volatility_summary": 2-3 sentences interpreting ONLY the current VIX level/regime and how close
+  the next earnings date is (a scheduled volatility event) — what that combination practically
+  means for this stock's price behavior right now. Ground this STRICTLY in the VIX regime and
+  days-to-earnings figures provided in the context; we do NOT have this stock's own implied
+  volatility, IV rank, or options Greeks sourced yet — do not invent or estimate them. If neither
+  VIX nor an earnings date is present in the context, say so briefly instead of fabricating.
+- Higher confidence only when multiple independent sources agree; low confidence when grounding is
+  thin — say so in the text rather than silently guessing.
+- Never recommend a course of action — the user decides.
+- Not financial advice."""
 
 
-def run_research(llm: BaseChatModel, message: str, tickers: list[str], user_id: str = "") -> str:
+def _extract_json_array(text: str) -> list:
+    text = text.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    m = re.search(r"\[.*\]", text, re.DOTALL)
+    return json.loads(m.group() if m else text)
+
+
+def run_research(
+    llm: BaseChatModel,
+    message: str,
+    tickers: list[str],
+    history: list[dict] | None = None,
+    user_id: str = "",
+) -> list[AnalysisResult]:
     logger.info("run_research | user=%s tickers=%s", user_id[:8] if user_id else "anon", tickers)
     tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
     llm_with_tools = llm.bind_tools(tools)
     tool_map = {t.name: t for t in tools}
 
     ticker_hint = f"Focus stocks: {', '.join(tickers)}. " if tickers else ""
-    msgs = [
-        SystemMessage(content=RESEARCH_SYSTEM),
-        HumanMessage(content=f"{ticker_hint}{message}"),
-    ]
+    msgs = [SystemMessage(content=RESEARCH_SYSTEM)]
+    for h in (history or [])[-8:]:
+        role, text = h.get("role"), h.get("text", "")
+        msgs.append(AIMessage(content=text) if role == "assistant" else HumanMessage(content=text))
+    msgs.append(HumanMessage(content=f"{ticker_hint}{message}"))
 
+    tool_messages: list[ToolMessage] = []
     for hop in range(MAX_HOPS):
         resp = llm_with_tools.invoke(msgs)
         msgs.append(resp)
@@ -44,21 +106,40 @@ def run_research(llm: BaseChatModel, message: str, tickers: list[str], user_id: 
         logger.info("run_research | hop=%d tool_calls=%s", hop,
                     [tc["name"] for tc in tool_calls] if tool_calls else [])
         if not tool_calls:
-            content = (resp.content or "").strip()
-            if content:
-                return content
-            forced = llm.invoke(msgs + [HumanMessage(
-                content="Summarize the market context for the stock(s) above based on what the tools returned."
-            )])
-            return (forced.content or "").strip() or "Couldn't retrieve enough data for that stock. Try again shortly."
-
+            break
         for tc in resp.tool_calls:
             tool = tool_map.get(tc["name"])
             try:
                 out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
             except Exception as e:
                 out = f"tool error: {e}"
-            msgs.append(ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"]))
+            tm = ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"])
+            msgs.append(tm)
+            tool_messages.append(tm)
 
-    final = llm.invoke(msgs + [HumanMessage(content="Summarize the market context now.")])
-    return (final.content or "").strip() or "Gathered market data but couldn't produce a clear summary."
+    bundle = "\n\n".join(f"[{m.name}]\n{m.content}" for m in tool_messages) or "(no tool data was gathered)"
+    synth_human = (
+        f"CURRENT QUESTION:\n{message}\n\n"
+        f"FOCUS STOCKS: {', '.join(tickers) or '(infer from the question)'}\n\n"
+        f"GATHERED CONTEXT:\n{bundle}"
+    )
+
+    try:
+        resp = llm.invoke([SystemMessage(content=RESEARCH_SYNTH_PROMPT), HumanMessage(content=synth_human)])
+        data = _extract_json_array(resp.content)
+    except Exception as e:
+        logger.error("Research synthesis failed: %s", e)
+        return []
+
+    results = []
+    for d in data if isinstance(data, list) else []:
+        try:
+            d["kind"] = "research"
+            d["detail"] = extract_detail(d.get("ticker", ""), tool_messages)
+            results.append(AnalysisResult(**d))
+        except Exception as ex:
+            logger.warning("Research | skipped result row: %s", ex)
+            continue
+
+    logger.info("run_research | produced %d result(s)", len(results))
+    return results

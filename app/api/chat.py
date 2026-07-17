@@ -5,7 +5,7 @@ from typing import List, Optional
 from app.config import LLM
 from app.graph.graph import build_graph
 from app.models.portfolio import Portfolio, Holding
-from app.models.evaluation import EvaluationReport
+from app.models.analysis import EvaluationReport
 from app.auth import get_current_user_id
 from app import store
 

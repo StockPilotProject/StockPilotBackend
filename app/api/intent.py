@@ -8,6 +8,7 @@ from app.agents.router import route
 from app.agents.answer_agent import run_answer
 from app.agents.research_agent import run_research
 from app.agents.market_brief import run_market_brief
+from app.models.analysis import AnalysisResult
 from app import store
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ class RouteRequest(BaseModel):
     message: str
     state: dict = {}
     history: List[HistoryItem] = []
+    tickers: List[str] = []
 
 
 class RouteResponse(BaseModel):
@@ -78,16 +80,20 @@ def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id
     return AnswerResponse(answer=answer)
 
 
-@router.post("/research", response_model=AnswerResponse)
+class ResearchResponse(BaseModel):
+    results: List[AnalysisResult] = []
+
+
+@router.post("/research", response_model=ResearchResponse)
 def research_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
-    logger.info("research | user=%s tickers=%s", user_id[:8], req.state.get("tickers"))
-    tickers = req.state.get("tickers") or []
+    logger.info("research | user=%s tickers=%s", user_id[:8], req.tickers)
+    history = [h.model_dump() for h in req.history]
     try:
-        answer = run_research(LLM, req.message, tickers, user_id=user_id)
+        results = run_research(LLM, req.message, req.tickers, history=history, user_id=user_id)
     except Exception as e:
         logger.error("research | run_research raised: %s", e, exc_info=True)
         raise
-    return AnswerResponse(answer=answer)
+    return ResearchResponse(results=results)
 
 
 @router.post("/market-brief", response_model=MarketBriefResponse)

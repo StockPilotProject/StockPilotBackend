@@ -115,10 +115,11 @@ def save_evaluations(user_id: str, evaluations: list, context: str, youtube_sour
         {
             "user_id": user_id,
             "ticker": ev.ticker,
-            "signal": ev.signal,
-            "reasoning": ev.reasoning,
+            "overview": ev.overview,
+            "bull_case": ev.bull_case,
+            "bear_case": ev.bear_case,
+            "detailed_analysis": ev.detailed_analysis,
             "confidence": ev.confidence,
-            "source": ev.source,
             "context": context,
             "youtube_source": youtube_source,
             "generated_at": ev.generated_at.isoformat() if hasattr(ev.generated_at, "isoformat") else ev.generated_at,
@@ -291,7 +292,7 @@ def get_strategies_by_names(names: list[str]) -> list[dict]:
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
     res = service_client().table("evaluations").select(
-        "ticker, signal, reasoning, confidence, source, youtube_source, generated_at"
+        "ticker, overview, bull_case, bear_case, confidence, youtube_source, generated_at"
     ).eq("user_id", user_id).order("generated_at", desc=True).limit(limit).execute()
     return res.data or []
 
