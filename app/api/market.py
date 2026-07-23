@@ -2,12 +2,21 @@ import logging
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import get_current_user_id
+from app.tools.underlying_context import get_market_vix
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
 _VALID_INTERVALS = {"1d", "1wk", "1mo"}
+
+
+@router.get("/market/vix")
+def market_vix(user_id: str = Depends(get_current_user_id)):
+    """Broad-market VIX (not per-stock) — cached server-side, refreshed at most
+    once per trading day after market open. Shown once on the Dashboard rather
+    than repeated on every evaluation card."""
+    return get_market_vix()
 
 
 @router.get("/stock/search")

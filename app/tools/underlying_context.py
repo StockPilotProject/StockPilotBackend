@@ -9,7 +9,8 @@ Read-only. Everything degrades gracefully — yfinance fields go None intermitte
 and an INDEX has no fundamentals/earnings. Design ref: docs/trades-architecture.md §1a.
 """
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, time
+from zoneinfo import ZoneInfo
 import yfinance as yf
 from langchain_core.tools import tool
 
@@ -41,6 +42,38 @@ def _fetch_vix() -> float | None:
         return info.get("regularMarketPrice") or info.get("previousClose")
     except Exception:
         return None
+
+
+_ET = ZoneInfo("America/New_York")
+_MARKET_OPEN = time(9, 30)
+_vix_cache: dict = {"vix": None, "regime": None, "fetched_at": None}
+
+
+def _vix_cache_stale(now_et: datetime) -> bool:
+    fetched_at = _vix_cache["fetched_at"]
+    if fetched_at is None:
+        return True
+    if fetched_at.date() == now_et.date():
+        return False
+    # New calendar day since the last fetch — only refresh once the market has
+    # actually opened, so a request at 2am doesn't refetch pre-market noise.
+    return now_et.time() >= _MARKET_OPEN
+
+
+def get_market_vix() -> dict:
+    """VIX is broad-market, not per-stock — cached and refreshed at most once per
+    trading day (after market open) instead of hit fresh on every evaluation call."""
+    now_et = datetime.now(_ET)
+    if _vix_cache_stale(now_et):
+        vix = _fetch_vix()
+        _vix_cache["vix"] = vix
+        _vix_cache["regime"] = _vix_regime(vix)
+        _vix_cache["fetched_at"] = now_et
+    return {
+        "vix": _vix_cache["vix"],
+        "regime": _vix_cache["regime"],
+        "as_of": _vix_cache["fetched_at"].isoformat() if _vix_cache["fetched_at"] else None,
+    }
 
 
 def _trim_summary(text: str, limit: int = _SUMMARY_MAX) -> str:
@@ -190,11 +223,11 @@ def fetch_underlying_context(ticker: str) -> UnderlyingContext:
         ctx.analyst = _analyst(tk, info)
         ctx.catalysts = _catalysts(info)
 
-    vix = _fetch_vix()
+    vix_snapshot = get_market_vix()
     is_broad_index = qtype == "INDEX" or ticker in {"SPY", "^GSPC", "^SPX", "QQQ", "^NDX", "IWM", "^RUT"}
     ctx.volatility = Volatility(
-        vix=vix,
-        vix_regime=_vix_regime(vix),
+        vix=vix_snapshot["vix"],
+        vix_regime=vix_snapshot["regime"],
         iv_rank=None,  # historical single-name IV not sourced yet (docs §3c "owed")
         note=("VIX is the broad-market 30-day IV; a direct IV rank for this name is not yet sourced."
               if not is_broad_index else "VIX ~ this index's own 30-day implied vol."),
