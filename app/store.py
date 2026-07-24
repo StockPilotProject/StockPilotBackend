@@ -57,6 +57,35 @@ def delete_broker(user_id: str, broker: str) -> None:
     sb.table("connected_accounts").delete().eq("user_id", user_id).eq("broker", broker).execute()
 
 
+# ---------------- Broker credentials (encrypted refresh tokens) ----------------
+# See app/broker_crypto.py — values here are already encrypted before they
+# reach this module; store.py never encrypts/decrypts itself.
+
+def save_broker_credential(user_id: str, broker: str, encrypted_refresh_token: str, scope: str | None) -> None:
+    service_client().table("broker_credentials").upsert(
+        {
+            "user_id": user_id,
+            "broker": broker,
+            "encrypted_refresh_token": encrypted_refresh_token,
+            "scope": scope,
+        },
+        on_conflict="user_id,broker",
+    ).execute()
+
+
+def get_broker_credential(user_id: str, broker: str) -> dict | None:
+    res = service_client().table("broker_credentials").select(
+        "encrypted_refresh_token, scope, created_at"
+    ).eq("user_id", user_id).eq("broker", broker).limit(1).execute()
+    return res.data[0] if res.data else None
+
+
+def delete_broker_credential(user_id: str, broker: str) -> None:
+    service_client().table("broker_credentials").delete().eq(
+        "user_id", user_id
+    ).eq("broker", broker).execute()
+
+
 # ---------------- Holdings ----------------
 def get_holdings(user_id: str) -> list[dict]:
     res = service_client().table("holdings").select(

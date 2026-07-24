@@ -204,6 +204,25 @@ def _parse_news(text: str) -> list[dict]:
     return news
 
 
+def extract_options_board(ticker: str, tool_messages: list) -> str | None:
+    """Verbatim (never LLM-rewritten) get_options_board output for this ticker.
+
+    Unlike extract_detail's other parsers, this isn't decomposed into the
+    shared `detail` dict -- the caller appends it straight into
+    `detailed_analysis` so exact strike/OI/volume numbers are never
+    paraphrased or rounded by the synthesis LLM (same "don't prose-ify
+    structured data" reasoning as the analyst_digest endpoint)."""
+    ticker_upper = ticker.upper()
+    prefix_re = re.compile(rf"^{re.escape(ticker_upper)}\b")
+    for msg in tool_messages:
+        if getattr(msg, "name", "") != "get_options_board":
+            continue
+        content = msg.content or ""
+        if prefix_re.match(content.upper()):
+            return content
+    return None
+
+
 def extract_detail(ticker: str, tool_messages: list) -> dict:
     """Build structured detail for a ticker from all tool messages gathered in a turn."""
     ticker_upper = ticker.upper()

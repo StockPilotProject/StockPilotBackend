@@ -117,3 +117,24 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
     after insert on auth.users
     for each row execute function public.handle_new_user();
+
+-- ============================================================
+-- broker_credentials — encrypted OAuth refresh tokens (see
+-- supabase/migrations/008_broker_credentials.sql for the full comment on
+-- why this is a deliberate exception to the ephemeral-token principle)
+-- ============================================================
+create table if not exists public.broker_credentials (
+    id                      uuid primary key default gen_random_uuid(),
+    user_id                 uuid not null references auth.users(id) on delete cascade,
+    broker                  text not null,
+    encrypted_refresh_token text not null,
+    scope                   text,
+    created_at              timestamptz default now(),
+    unique (user_id, broker)
+);
+
+alter table public.broker_credentials enable row level security;
+
+drop policy if exists "own credentials - all" on public.broker_credentials;
+create policy "own credentials - all" on public.broker_credentials
+    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);

@@ -11,6 +11,7 @@ user's question (e.g. transcript first, then candles if the analyst talks charts
 The synthesis node then produces grounded evaluations. Adding a capability = adding a
 tool in app/tools/registry.py — no graph changes needed.
 """
+import logging
 from functools import partial
 from langgraph.graph import StateGraph, END
 from langgraph.prebuilt import ToolNode
@@ -19,8 +20,11 @@ from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.graph.state import AgentState
 from app.tools.registry import TOOLS, make_analyst_facts_tool
+from app.tools.options_board import make_options_board_tool
 from app.agents.synthesis import synthesis_node
+from app import config
 
+logger = logging.getLogger(__name__)
 MAX_HOPS = 4
 
 CONTEXT_SYSTEM = """You are StockPilot's context-gathering agent. Your ONLY job is to gather data by
@@ -36,10 +40,10 @@ REQUIRED for EVERY focus stock — call ALL of these:
 
 Then add context when relevant:
 - If the user references a YouTube video, call get_youtube_transcript. If the analyst discusses
-  chart patterns or price levels, also call get_candles for each focus stock.
+  chart patterns or price levels, also call get_candles for each focus stock.{options_bullet}
 
 Gather data for EACH focus stock. Only stop once you have all three required tools called for every
-focus stock (plus any relevant transcript/candles/news).
+focus stock{options_stop} (plus any relevant transcript/candles/news).
 
 Focus stocks for this question: {tickers}. (Full portfolio: {portfolio}.)"""
 
@@ -49,15 +53,27 @@ def build_graph(llm: BaseChatModel):
         # Build user-scoped tool list (analyst_facts needs user_id)
         user_id = state.get("user_id", "")
         tools = TOOLS + [make_analyst_facts_tool(user_id)]
+        trades_user = config.is_trades_user(user_id)
+        if trades_user:
+            tools = tools + [make_options_board_tool(user_id)]
+            logger.info("context_agent | trades-gated user, get_options_board added to tool list")
         llm_with_tools = llm.bind_tools(tools)
 
         msgs = state.get("messages") or []
         seed = []
         if not msgs:
             portfolio = state.get("portfolio")
+            options_bullet = (
+                "\n- REQUIRED (not optional): if the user asks about options, open interest, or "
+                "volume for a focus stock, call get_options_board for that stock."
+                if trades_user else ""
+            )
+            options_stop = " and get_options_board (if the question is about options)" if trades_user else ""
             sys = CONTEXT_SYSTEM.format(
                 portfolio=", ".join(portfolio.tickers()) if portfolio else "(none)",
                 tickers=", ".join(state.get("tickers_of_interest") or []) or "(infer from the question)",
+                options_bullet=options_bullet,
+                options_stop=options_stop,
             )
             seed = [SystemMessage(content=sys), HumanMessage(content=state["context"])]
             msgs = seed

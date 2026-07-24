@@ -12,8 +12,10 @@ import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
 from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool
-from app.agents.detail_extraction import extract_detail
+from app.tools.options_board import make_options_board_tool
+from app.agents.detail_extraction import extract_detail, extract_options_board
 from app.models.analysis import AnalysisResult
+from app import config
 
 logger = logging.getLogger(__name__)
 MAX_HOPS = 4
@@ -34,7 +36,7 @@ Then add context when relevant to the specific question being asked:
 - get_earnings_report if the user asks how recent earnings looked.
 - get_candles for a longer/different period than identify_candle_patterns already covers, only
   if the user asks about a specific timeframe.
-- get_youtube_transcript if the user references a video."""
+- get_youtube_transcript if the user references a video.{options_bullet}"""
 
 RESEARCH_SYNTH_PROMPT = """You are StockPilot's market research assistant. Using ONLY the gathered
 context below, the user's current question, and the conversation history for continuity, produce a
@@ -88,11 +90,21 @@ def run_research(
 ) -> list[AnalysisResult]:
     logger.info("run_research | user=%s tickers=%s", user_id[:8] if user_id else "anon", tickers)
     tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
+    trades_user = config.is_trades_user(user_id)
+    options_bullet = ""
+    if trades_user:
+        tools = tools + [make_options_board_tool(user_id)]
+        logger.info("run_research | trades-gated user, get_options_board added to tool list")
+        options_bullet = (
+            "\n- REQUIRED (not optional): if the user asks about options, open interest, or "
+            "volume for a focus stock, call get_options_board for that stock."
+        )
+    system_content = RESEARCH_SYSTEM.format(options_bullet=options_bullet)
     llm_with_tools = llm.bind_tools(tools)
     tool_map = {t.name: t for t in tools}
 
     ticker_hint = f"Focus stocks: {', '.join(tickers)}. " if tickers else ""
-    msgs = [SystemMessage(content=RESEARCH_SYSTEM)]
+    msgs = [SystemMessage(content=system_content)]
     for h in (history or [])[-8:]:
         role, text = h.get("role"), h.get("text", "")
         msgs.append(AIMessage(content=text) if role == "assistant" else HumanMessage(content=text))
@@ -117,7 +129,11 @@ def run_research(
             msgs.append(tm)
             tool_messages.append(tm)
 
-    bundle = "\n\n".join(f"[{m.name}]\n{m.content}" for m in tool_messages) or "(no tool data was gathered)"
+    # get_options_board is excluded from the synthesis bundle on purpose: its exact
+    # strike/OI/volume numbers are appended verbatim below, never paraphrased by the LLM.
+    bundle = "\n\n".join(
+        f"[{m.name}]\n{m.content}" for m in tool_messages if m.name != "get_options_board"
+    ) or "(no tool data was gathered)"
     synth_human = (
         f"CURRENT QUESTION:\n{message}\n\n"
         f"FOCUS STOCKS: {', '.join(tickers) or '(infer from the question)'}\n\n"
@@ -135,6 +151,9 @@ def run_research(
     for d in data if isinstance(data, list) else []:
         try:
             d["kind"] = "research"
+            board_text = extract_options_board(d.get("ticker", ""), tool_messages)
+            if board_text:
+                d["detailed_analysis"] = (d.get("detailed_analysis", "") + "\n\n" + board_text).strip()
             d["detail"] = extract_detail(d.get("ticker", ""), tool_messages)
             results.append(AnalysisResult(**d))
         except Exception as ex:

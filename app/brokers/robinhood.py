@@ -113,8 +113,15 @@ def consume_state(state: str) -> dict | None:
     return _pending.pop(state, None)
 
 
-# ---------------- Token exchange (token kept in memory only) ----------------
-def exchange_code(code: str, code_verifier: str) -> str:
+# ---------------- Token exchange ----------------
+def exchange_code(code: str, code_verifier: str) -> dict:
+    """
+    Exchange an authorization code for tokens. Returns the full response
+    (access_token, refresh_token, expires_in, scope, ...) -- callers decide
+    what to keep. The access token is used in memory only; only a caller that
+    explicitly opts into the encrypted-storage path (app/broker_crypto.py)
+    persists the refresh_token.
+    """
     client_id = _get_client_id()
     data = {
         "grant_type": "authorization_code",
@@ -125,9 +132,25 @@ def exchange_code(code: str, code_verifier: str) -> str:
     }
     resp = httpx.post(TOKEN_ENDPOINT, data=data, timeout=20)
     resp.raise_for_status()
-    token = resp.json()["access_token"]
-    # NOTE: token intentionally NOT stored or logged.
-    return token
+    return resp.json()
+
+
+def refresh_access_token(refresh_token: str) -> dict:
+    """
+    Mint a fresh access token from a stored (decrypted) refresh token. Returns
+    the full response -- if Robinhood rotates refresh tokens, the caller MUST
+    persist the new `refresh_token` from this response (the old one may no
+    longer be valid for a subsequent refresh).
+    """
+    client_id = _get_client_id()
+    data = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client_id,
+    }
+    resp = httpx.post(TOKEN_ENDPOINT, data=data, timeout=20)
+    resp.raise_for_status()
+    return resp.json()
 
 
 # ---------------- Minimal MCP client (Streamable HTTP / JSON-RPC) ----------------
@@ -256,3 +279,136 @@ def _normalize_holdings(mcp_result: dict) -> "list[Holding]":
 def fetch_holdings(access_token: str) -> "list[Holding]":
     """Fetch holdings via the MCP. Token used in memory only, never persisted."""
     return _mcp(access_token)
+
+
+def list_tools(access_token: str) -> list[dict]:
+    """
+    Diagnostic: initialize an MCP session and return the raw tools/list result.
+
+    Used to verify what the Robinhood agentic Trading MCP actually exposes to our
+    OAuth client — specifically whether any options-order tools are present yet
+    (as of 2026-06 the beta is equities-only; options are "rolling out"). Betas
+    roll out per-account, so this confirms against a real authenticated session
+    rather than trusting the public docs. Token is used in memory only.
+    """
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    init = httpx.post(MCP_URL, headers=headers, timeout=30, json={
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "StockPilot-probe", "version": "0.1.0"},
+        },
+    })
+    init.raise_for_status()
+    session_id = init.headers.get("Mcp-Session-Id")
+
+    h = dict(headers)
+    if session_id:
+        h["Mcp-Session-Id"] = session_id
+    resp = httpx.post(MCP_URL, headers=h, timeout=30, json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/list",
+    })
+    resp.raise_for_status()
+    result = _parse_mcp_response(resp).get("result", {})
+    return result.get("tools", []) if isinstance(result, dict) else []
+
+
+# ---------------- Generic read-only tool call (options-insights feature) ----------------
+class RobinhoodToolError(Exception):
+    """A Robinhood MCP tool call returned a JSON-RPC error."""
+
+
+def call_tool(access_token: str, name: str, arguments: dict) -> dict | list | None:
+    """
+    Call one Robinhood MCP tool by name and return its parsed result data.
+
+    Does its own initialize handshake per call (no persistent session across
+    calls) -- same no-session-reuse design as `_mcp()`/`list_tools()`. Read-
+    only by construction: this module never wraps `place_*`/`review_*`/
+    `cancel_*` tools, so nothing that calls this function can place an order.
+    """
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    init = httpx.post(MCP_URL, headers=headers, timeout=30, json={
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "StockPilot", "version": "0.1.0"},
+        },
+    })
+    init.raise_for_status()
+    session_id = init.headers.get("Mcp-Session-Id")
+
+    h = dict(headers)
+    if session_id:
+        h["Mcp-Session-Id"] = session_id
+    resp = httpx.post(MCP_URL, headers=h, timeout=30, json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    resp.raise_for_status()
+    parsed = _parse_mcp_response(resp)
+    if "error" in parsed:
+        raise RobinhoodToolError(f"{name}({arguments}): {parsed['error']}")
+    return _result_json(parsed.get("result", {}))
+
+
+def _cursor_from_next_url(next_url: str) -> str | None:
+    from urllib.parse import urlparse, parse_qs
+    q = parse_qs(urlparse(next_url).query)
+    return (q.get("cursor") or [None])[0]
+
+
+def get_option_chains(access_token: str, underlying_symbol: str) -> list[dict]:
+    """Chain metadata for an underlying (id, expiration_dates, ...)."""
+    data = call_tool(access_token, "get_option_chains", {"underlying_symbol": underlying_symbol})
+    return (data or {}).get("chains", []) if isinstance(data, dict) else []
+
+
+def get_option_instruments(access_token: str, chain_symbol: str, expiration_date: str, max_pages: int = 20) -> list[dict]:
+    """
+    All instruments (both calls and puts) for one underlying + expiration,
+    following pagination (`next` URL -> cursor) until exhausted or
+    `max_pages` is hit (safety cap -- a single expiration shouldn't need
+    more than a handful of pages).
+    """
+    instruments: list[dict] = []
+    cursor: str | None = None
+    for _ in range(max_pages):
+        args = {"chain_symbol": chain_symbol, "expiration_dates": expiration_date}
+        if cursor:
+            args["cursor"] = cursor
+        data = call_tool(access_token, "get_option_instruments", args)
+        if not isinstance(data, dict):
+            break
+        instruments.extend(data.get("instruments", []))
+        next_url = data.get("next")
+        if not next_url:
+            break
+        cursor = _cursor_from_next_url(next_url)
+        if not cursor:
+            break
+    return instruments
+
+
+def get_option_quotes(access_token: str, instrument_ids: list[str]) -> list[dict]:
+    """
+    Market data (incl. `open_interest`/`volume`) per instrument, batched at
+    20 ids/call per the tool's documented limit.
+    """
+    results: list[dict] = []
+    for i in range(0, len(instrument_ids), 20):
+        batch = instrument_ids[i:i + 20]
+        data = call_tool(access_token, "get_option_quotes", {"instrument_ids": batch})
+        if isinstance(data, dict):
+            results.extend(data.get("results", []))
+    return results

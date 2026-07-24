@@ -20,3 +20,11 @@ LLM = ChatGoogleGenerativeAI(
 # --- App Settings ---
 APP_NAME = "StockPilot"
 DB_PATH = os.getenv("DB_PATH", "stockchat.db")
+
+# --- Personal, account-gated options-insights feature ---
+# See docs/trades-execution-design.md. Invisible/inert for every other user_id.
+TRADES_ENABLED_USER_ID = os.getenv("TRADES_ENABLED_USER_ID", "")
+
+
+def is_trades_user(user_id: str) -> bool:
+    return bool(TRADES_ENABLED_USER_ID) and user_id == TRADES_ENABLED_USER_ID

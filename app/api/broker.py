@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 import os
 from app.auth import get_current_user_id
-from app import store
+from app import store, broker_crypto
 from app.portfolio.sources import get_broker_source, available_brokers
 from app.brokers import robinhood, robinhood_mock
 
@@ -60,6 +60,7 @@ def sync(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
 @router.post("/broker/disconnect")
 def disconnect(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
     store.delete_broker(user_id, req.broker)
+    store.delete_broker_credential(user_id, req.broker)
     logger.info("Broker disconnect | user=%s broker=%s", user_id, req.broker)
     return {"broker": req.broker, "disconnected": True}
 
@@ -104,9 +105,20 @@ def robinhood_callback(code: str = "", state: str = "", error: str = ""):
 
     try:
         token = robinhood.exchange_code(code, pending["code_verifier"])
-        holdings = robinhood.fetch_holdings(token)          # token in memory only
+        holdings = robinhood.fetch_holdings(token["access_token"])  # access token in memory only
         store.write_broker_snapshot(pending["user_id"], "robinhood", holdings)
-        # token goes out of scope here — never persisted, never logged
+
+        # Options-insights feature only (see docs/trades-execution-design.md
+        # §5): persist the refresh token, encrypted, so options data can be
+        # queried later without re-doing this OAuth dance every chat turn.
+        # The access token above is still never persisted.
+        refresh_token = token.get("refresh_token")
+        if refresh_token:
+            store.save_broker_credential(
+                pending["user_id"], "robinhood",
+                broker_crypto.encrypt(refresh_token),
+                token.get("scope"),
+            )
     except Exception as e:
         logger.error("Robinhood callback failed: %s", e)
         return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")

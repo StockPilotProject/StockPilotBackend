@@ -13,7 +13,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from app.graph.state import AgentState
 from app.models.analysis import AnalysisResult
-from app.agents.detail_extraction import extract_detail
+from app.agents.detail_extraction import extract_detail, extract_options_board
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +68,11 @@ def _extract_json_array(text: str) -> list:
 def synthesis_node(state: AgentState, llm: BaseChatModel) -> dict:
     tool_messages = [m for m in state["messages"] if isinstance(m, ToolMessage)]
 
+    # get_options_board is excluded from the synthesis bundle on purpose: its exact
+    # strike/OI/volume numbers are appended verbatim below, never paraphrased by the LLM.
     context_chunks = [
         f"[{getattr(m, 'name', 'tool')}]\n{m.content}"
-        for m in tool_messages
+        for m in tool_messages if getattr(m, "name", "") != "get_options_board"
     ]
     bundle = "\n\n".join(context_chunks) or "(no tool data was gathered)"
 
@@ -95,6 +97,9 @@ def synthesis_node(state: AgentState, llm: BaseChatModel) -> dict:
     for d in data if isinstance(data, list) else []:
         try:
             d["kind"] = "portfolio"
+            board_text = extract_options_board(d.get("ticker", ""), tool_messages)
+            if board_text:
+                d["detailed_analysis"] = (d.get("detailed_analysis", "") + "\n\n" + board_text).strip()
             d["detail"] = extract_detail(d.get("ticker", ""), tool_messages)
             evals.append(AnalysisResult(**d))
         except Exception as ex:

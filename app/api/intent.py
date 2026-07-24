@@ -9,7 +9,8 @@ from app.agents.answer_agent import run_answer
 from app.agents.research_agent import run_research
 from app.agents.market_brief import run_market_brief
 from app.models.analysis import AnalysisResult
-from app import store
+from app import store, config
+from app.tools.options_board import wants_options_board, fetch_options_board, format_options_board
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -65,12 +66,27 @@ def route_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)
             # All tickers are outside portfolio → research mode
             result["intent"] = "research"
 
+    # Personal, account-gated options-insights short-circuit (app/tools/options_board.py):
+    # route straight to /answer, which returns the template-rendered board with no LLM
+    # prose, instead of running a full stock evaluation the user didn't ask for.
+    if (
+        config.is_trades_user(user_id)
+        and result.get("intent") in ("evaluate", "research")
+        and wants_options_board(req.message)
+    ):
+        result["intent"] = "answer"
+
     return RouteResponse(**result)
 
 
 @router.post("/answer", response_model=AnswerResponse)
 def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
     logger.info("answer | user=%s msg=%s", user_id[:8], req.message[:80])
+
+    if config.is_trades_user(user_id) and wants_options_board(req.message) and req.tickers:
+        board = fetch_options_board(user_id, req.tickers[0])
+        return AnswerResponse(answer=format_options_board(board))
+
     history = [h.model_dump() for h in req.history]
     try:
         answer = run_answer(LLM, req.message, history, user_id=user_id)
