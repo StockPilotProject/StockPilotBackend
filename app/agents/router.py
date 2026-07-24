@@ -35,7 +35,7 @@ Output ONLY valid JSON, no markdown:
   "intent": "portfolio_summary" | "chart" | "evaluate" | "answer" | "market_brief" | "analyst" | "other",
   "ticker": "<ticker for chart, else null>",
   "period": "1mo" | "3mo" | "6mo" | "1y" | "2y" | "5y" | "ytd" | "max",
-  "tickers": ["<tickers for evaluate>"],
+  "tickers": ["<any specific ticker(s) named or resolved in the message, for ANY intent that names one>"],
   "focus_ticker": "<resolved ticker when user says it/that/same, else null>"
 }}
 
@@ -107,11 +107,16 @@ listed here:
 
 ANSWER — a fact or explanation about something specific, no stance sought. May name
 a stock (a plain fact about it) or be a general concept question — but NOT the
-broad market-wide questions above, those are market_brief.
+broad market-wide questions above, those are market_brief. If a specific stock is
+named, still populate "tickers" even though the intent is answer, not evaluate.
   "what is a doji?"                     → intent=answer
   "explain RSI to me"                   → intent=answer
   "what does head and shoulders mean?"  → intent=answer
-  "what's NVDA's P/E ratio?"            → intent=answer
+  "what's NVDA's P/E ratio?"            → intent=answer, tickers=[NVDA]
+  "evaluate options for AAPL"           → intent=answer, tickers=[AAPL] (a specific
+                                           data lookup about options, not a stance
+                                           request on the stock itself — but the
+                                           ticker is still explicit, so extract it)
   "summarize this video https://..."    → intent=answer
 
 OTHER — genuine greetings or off-topic only. Never use this as a fallback for a real
