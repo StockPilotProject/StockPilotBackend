@@ -65,7 +65,11 @@ def _closest_listed_expiration(target: datetime.date, listed: list[str]) -> str 
     return min(dates, key=lambda d: abs((d - target).days)).isoformat()
 
 
-def fetch_options_board(user_id: str, ticker: str) -> OptionsBoard:
+def fetch_options_board(user_id: str, ticker: str, requested_expiration: str | None = None) -> OptionsBoard:
+    """requested_expiration: an ISO YYYY-MM-DD the user asked for (e.g. "options for
+    AAPL expiring August 31st"); falls back to the nearest monthly 3rd Friday when
+    omitted. Either way, resolved against the actually-listed expirations -- an
+    exact match if one exists, else the closest listed date."""
     ticker = ticker.upper().strip()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -95,7 +99,15 @@ def fetch_options_board(user_id: str, ticker: str) -> OptionsBoard:
                                  message=f"No options chain found for {ticker}.", fetched_at=now)
         listed_expirations = chains[0].get("expiration_dates", [])
 
-        target = _nearest_third_friday()
+        target = None
+        if requested_expiration:
+            try:
+                target = datetime.date.fromisoformat(requested_expiration)
+            except ValueError:
+                logger.warning("Options board | ticker=%s: unparseable requested_expiration=%r, "
+                                "falling back to nearest 3rd Friday", ticker, requested_expiration)
+        if target is None:
+            target = _nearest_third_friday()
         expiration = _closest_listed_expiration(target, listed_expirations)
         if not expiration:
             return OptionsBoard(ticker=ticker, valid=False,
@@ -104,6 +116,7 @@ def fetch_options_board(user_id: str, ticker: str) -> OptionsBoard:
         instruments = robinhood.get_option_instruments(access_token, ticker, expiration)
         if not instruments:
             return OptionsBoard(ticker=ticker, valid=False, expiration=expiration,
+                                 requested_expiration=requested_expiration,
                                  message=f"No contracts found for {ticker} expiring {expiration}.",
                                  fetched_at=now)
 
@@ -148,8 +161,8 @@ def fetch_options_board(user_id: str, ticker: str) -> OptionsBoard:
             user_id[:8] if user_id else "anon", ticker, expiration, len(contracts), len(top),
         )
         return OptionsBoard(
-            ticker=ticker, expiration=expiration, contracts=top,
-            message=message, fetched_at=now,
+            ticker=ticker, expiration=expiration, requested_expiration=requested_expiration,
+            contracts=top, message=message, fetched_at=now,
         )
     except robinhood.RobinhoodToolError as e:
         logger.error("Options board fetch failed | user=%s ticker=%s err=%s", user_id, ticker, e)
@@ -162,15 +175,25 @@ def _fmt_price(v: float | None) -> str:
 
 
 def format_options_board(board: OptionsBoard) -> str:
+    # Note when the resolved expiration differs from what the user actually asked
+    # for (e.g. they named a weekend/holiday date with no listed contracts) --
+    # without this, silently substituting a nearby date reads as a wrong answer.
+    substitution_note = ""
+    if board.requested_expiration and board.expiration and board.requested_expiration != board.expiration:
+        substitution_note = (
+            f" (you asked about {board.requested_expiration}, which isn't a listed "
+            f"expiration -- showing the closest one, {board.expiration}, instead)"
+        )
+
     # Always ticker-prefixed, and the ticker itself stays outside any markdown
     # markup, so downstream per-ticker matching
     # (app/agents/detail_extraction.py::extract_options_board) can find this
     # output the same way it finds every other per-ticker tool.
     if not board.contracts:
-        return f"{board.ticker}: " + (board.message or "no options data available.")
+        return f"{board.ticker}: " + (board.message or "no options data available.") + substitution_note
 
     lines = [
-        f"{board.ticker} options expiring **{board.expiration}** — top "
+        f"{board.ticker} options expiring **{board.expiration}**{substitution_note} — top "
         f"{len(board.contracts)} by volume & open interest "
         f"(filtered to OI > {MIN_OPEN_INTEREST:,} and volume > {MIN_VOLUME:,}):",
         "",
@@ -191,15 +214,18 @@ def make_options_board_tool(user_id: str):
     tool simply does not exist, same pattern as make_analyst_facts_tool."""
 
     @tool
-    def get_options_board(ticker: str) -> str:
+    def get_options_board(ticker: str, expiration_date: str | None = None) -> str:
         """Live Robinhood options data for a ticker: the top 5 contracts (both
-        calls and puts) expiring the nearest monthly 3rd-Friday date, filtered to
-        open interest > 1000 and volume > 1000, sorted highest to lowest by
-        volume then open interest. Call this when the user asks about options,
-        open interest, or volume for a specific stock. This is a data listing,
-        not a trade recommendation."""
+        calls and puts) filtered to open interest > 1000 and volume > 1000, sorted
+        highest to lowest by volume then open interest. expiration_date is an
+        optional ISO YYYY-MM-DD if the user named a specific date/expiration
+        (resolve "August 31st", "08/31", bare "31", etc. against today's date
+        yourself before calling) -- omit it to default to the nearest monthly
+        3rd-Friday date. Call this when the user asks about options, open
+        interest, or volume for a specific stock. This is a data listing, not a
+        trade recommendation."""
         try:
-            return format_options_board(fetch_options_board(user_id, ticker))
+            return format_options_board(fetch_options_board(user_id, ticker, requested_expiration=expiration_date))
         except Exception as e:
             logger.error("get_options_board tool error | ticker=%s err=%s", ticker, e)
             return f"{ticker}: options board error: {e}"

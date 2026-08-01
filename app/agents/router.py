@@ -19,6 +19,7 @@ membership, since the LLM doesn't reliably know what the user owns.
 """
 import json
 import re
+import datetime
 import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage
@@ -36,8 +37,12 @@ Output ONLY valid JSON, no markdown:
   "ticker": "<ticker for chart, else null>",
   "period": "1mo" | "3mo" | "6mo" | "1y" | "2y" | "5y" | "ytd" | "max",
   "tickers": ["<any specific ticker(s) named or resolved in the message, for ANY intent that names one>"],
-  "focus_ticker": "<resolved ticker when user says it/that/same, else null>"
+  "focus_ticker": "<resolved ticker when user says it/that/same, else null>",
+  "expiration_date": "<ISO YYYY-MM-DD if the user specifies an options expiration/date, else null>"
 }}
+
+Today's date is {today}. Use it to resolve any date the user gives for "expiration_date"
+(see OPTIONS DATE PARSING below) — never guess a different "today."
 
 ── HOW TO CHOOSE (decision order) ──────────────────────────────────────────────
 Work top-down; the first rule that matches wins.
@@ -146,6 +151,29 @@ Use the conversation state to resolve references without asking the user:
   Google / Alphabet → GOOGL, Amazon → AMZN, Meta → META, Netflix → NFLX,
   "my portfolio" / "everything" / "all my stocks" → tickers=ALL_PORTFOLIO
 
+── OPTIONS DATE PARSING ────────────────────────────────────────────────────────
+Only relevant when the message is about options for a stock. If the user gives a
+date/expiration, resolve it to ISO YYYY-MM-DD using today's date ({today}) as the
+anchor and put it in "expiration_date". If no date is given, leave it null (the
+options lookup falls back to the next expiration on its own).
+Accept: "August 31st", "aug 31", "08/31", "8/31", a bare day-of-month like "31",
+"next month", explicit "2026-08-31", or "8/31/2026".
+Mechanical rule for a MONTH+DAY with no year, or a BARE DAY with no month
+(month implicitly = today's month): build the date in today's year first; if
+that exact date is STRICTLY BEFORE {today} (i.e. already passed, including
+today's own month), and only then, advance by one month (bare day) or one year
+(month+day) — do not advance just because the date is close to today or in the
+same month; "not yet passed" always wins over "assume next month/year."
+  Today is {today}. "AAPL options for the 31st" — is {today}'s month's 31st
+  before {today}? If not (it's later this month), use THIS month's 31st, not
+  next month's — only skip to next month if this month has no 31st or that
+  date is already behind {today}.
+  "options for AAPL expiring August 31st"  → expiration_date=<this year>-08-31,
+                                              or next year only if that exact
+                                              date already passed
+  "options for AAPL on 08/31"              → same rule, expiration_date=<year>-08-31
+  "evaluate options for NVDA"              → expiration_date=null (no date given)
+
 Portfolio tickers (use ALL of these when user says "my portfolio"): {portfolio}"""
 
 
@@ -181,20 +209,28 @@ def route(
     try:
         resp = llm.invoke([
             SystemMessage(content=ROUTER_SYSTEM.format(
-                portfolio=", ".join(portfolio_tickers) or "(none)"
+                portfolio=", ".join(portfolio_tickers) or "(none)",
+                today=datetime.date.today().isoformat(),
             )),
             HumanMessage(content=f"Conversation state: {state_summary}\nMessage: {message}"),
         ])
         data = _extract_json(resp.content)
     except Exception as e:
         logger.error("Router failed, defaulting to evaluate: %s", e)
-        return {"intent": "evaluate", "ticker": None, "period": "6mo", "tickers": portfolio_tickers}
+        return {"intent": "evaluate", "ticker": None, "period": "6mo", "tickers": portfolio_tickers,
+                "focus_ticker": None, "expiration_date": None}
 
     intent = data.get("intent") if data.get("intent") in ("portfolio_summary", "chart", "evaluate", "answer", "market_brief", "analyst", "other") else "answer"
     period = data.get("period") if data.get("period") in VALID_PERIODS else "6mo"
     ticker = (str(data["ticker"]).upper().strip() if data.get("ticker") else None)
     tickers = [str(t).upper() for t in (data.get("tickers") or [])]
     focus_ticker = (str(data["focus_ticker"]).upper().strip() if data.get("focus_ticker") else None)
+    expiration_date = None
+    if data.get("expiration_date"):
+        try:
+            expiration_date = datetime.date.fromisoformat(str(data["expiration_date"]).strip()).isoformat()
+        except ValueError:
+            logger.warning("Router | unparseable expiration_date from LLM: %r", data.get("expiration_date"))
 
     # Safety: if "other" but stocks were mentioned, treat as evaluate
     if intent == "other" and (ticker or tickers):
@@ -214,4 +250,5 @@ def route(
         "period": period,
         "tickers": tickers,
         "focus_ticker": focus_ticker,
+        "expiration_date": expiration_date,
     }

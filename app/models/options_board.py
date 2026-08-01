@@ -26,6 +26,9 @@ class OptionsBoard(BaseModel):
     valid: bool = True
     message: Optional[str] = None   # set when valid=False, or a "no matches" note
     expiration: Optional[str] = None
+    requested_expiration: Optional[str] = None  # what the user asked for, if anything;
+                                                 # differs from `expiration` when that
+                                                 # exact date wasn't listed (weekend/holiday)
     contracts: List[OptionContractSummary] = []
     fetched_at: Optional[str] = None
     sources: List[str] = ["robinhood"]

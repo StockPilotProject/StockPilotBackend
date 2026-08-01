@@ -26,6 +26,7 @@ class RouteRequest(BaseModel):
     state: dict = {}
     history: List[HistoryItem] = []
     tickers: List[str] = []
+    expiration_date: Optional[str] = None
 
 
 class RouteResponse(BaseModel):
@@ -34,6 +35,7 @@ class RouteResponse(BaseModel):
     period: str = "6mo"
     tickers: List[str] = []
     focus_ticker: Optional[str] = None
+    expiration_date: Optional[str] = None
 
 
 class AnswerResponse(BaseModel):
@@ -84,7 +86,7 @@ def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id
     logger.info("answer | user=%s msg=%s", user_id[:8], req.message[:80])
 
     if config.is_trades_user(user_id) and wants_options_board(req.message) and req.tickers:
-        board = fetch_options_board(user_id, req.tickers[0])
+        board = fetch_options_board(user_id, req.tickers[0], requested_expiration=req.expiration_date)
         return AnswerResponse(answer=format_options_board(board))
 
     history = [h.model_dump() for h in req.history]
