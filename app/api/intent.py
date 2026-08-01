@@ -10,7 +10,7 @@ from app.agents.research_agent import run_research
 from app.agents.market_brief import run_market_brief
 from app.models.analysis import AnalysisResult
 from app import store, config
-from app.tools.options_board import wants_options_board, fetch_options_board, format_options_board
+from app.tools.options_board import wants_options_board, fetch_options_boards, format_options_boards
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -86,8 +86,8 @@ def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id
     logger.info("answer | user=%s msg=%s", user_id[:8], req.message[:80])
 
     if config.is_trades_user(user_id) and wants_options_board(req.message) and req.tickers:
-        board = fetch_options_board(user_id, req.tickers[0], requested_expiration=req.expiration_date)
-        return AnswerResponse(answer=format_options_board(board))
+        boards, truncated = fetch_options_boards(user_id, req.tickers, requested_expiration=req.expiration_date)
+        return AnswerResponse(answer=format_options_boards(boards, truncated))
 
     history = [h.model_dump() for h in req.history]
     try:

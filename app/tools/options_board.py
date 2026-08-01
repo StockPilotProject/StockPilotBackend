@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 MIN_OPEN_INTEREST = 1000
 MIN_VOLUME = 1000
 TOP_N = 5
+MAX_TICKERS_PER_REQUEST = 10  # a full portfolio can be dozens of holdings; each
+                              # ticker is several sequential Robinhood calls, so
+                              # an uncapped "options for my portfolio" risks a
+                              # multi-minute response / request timeout
 
 _OPTIONS_RE = re.compile(r"\boptions?\b", re.IGNORECASE)
 
@@ -65,33 +69,48 @@ def _closest_listed_expiration(target: datetime.date, listed: list[str]) -> str 
     return min(dates, key=lambda d: abs((d - target).days)).isoformat()
 
 
-def fetch_options_board(user_id: str, ticker: str, requested_expiration: str | None = None) -> OptionsBoard:
+def _mint_access_token(user_id: str) -> str | None:
+    """None means no stored credential (caller renders the "not connected"
+    message); a RobinhoodToolError from an actual refresh failure propagates."""
+    cred = store.get_broker_credential(user_id, "robinhood")
+    if not cred:
+        return None
+    refresh_token = broker_crypto.decrypt(cred["encrypted_refresh_token"])
+    token = robinhood.refresh_access_token(refresh_token)
+    access_token = token["access_token"]
+    new_refresh = token.get("refresh_token")
+    if new_refresh and new_refresh != refresh_token:
+        store.save_broker_credential(
+            user_id, "robinhood", broker_crypto.encrypt(new_refresh), token.get("scope"),
+        )
+    return access_token
+
+
+def fetch_options_board(
+    user_id: str, ticker: str, requested_expiration: str | None = None, access_token: str | None = None,
+) -> OptionsBoard:
     """requested_expiration: an ISO YYYY-MM-DD the user asked for (e.g. "options for
     AAPL expiring August 31st"); falls back to the nearest monthly 3rd Friday when
     omitted. Either way, resolved against the actually-listed expirations -- an
-    exact match if one exists, else the closest listed date."""
+    exact match if one exists, else the closest listed date.
+
+    access_token: pass one in to reuse it across multiple tickers in one request
+    (see fetch_options_boards) instead of minting a fresh one per ticker; leave
+    None for a single-ticker call to mint its own."""
     ticker = ticker.upper().strip()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    cred = store.get_broker_credential(user_id, "robinhood")
-    if not cred:
-        logger.info("Options board | user=%s ticker=%s: no stored Robinhood credential",
-                    user_id[:8] if user_id else "anon", ticker)
-        return OptionsBoard(
-            ticker=ticker, valid=False,
-            message="Robinhood isn't connected -- connect it from Settings first.",
-            fetched_at=now,
-        )
-
     try:
-        refresh_token = broker_crypto.decrypt(cred["encrypted_refresh_token"])
-        token = robinhood.refresh_access_token(refresh_token)
-        access_token = token["access_token"]
-        new_refresh = token.get("refresh_token")
-        if new_refresh and new_refresh != refresh_token:
-            store.save_broker_credential(
-                user_id, "robinhood", broker_crypto.encrypt(new_refresh), token.get("scope"),
-            )
+        if access_token is None:
+            access_token = _mint_access_token(user_id)
+            if access_token is None:
+                logger.info("Options board | user=%s ticker=%s: no stored Robinhood credential",
+                            user_id[:8] if user_id else "anon", ticker)
+                return OptionsBoard(
+                    ticker=ticker, valid=False,
+                    message="Robinhood isn't connected -- connect it from Settings first.",
+                    fetched_at=now,
+                )
 
         chains = robinhood.get_option_chains(access_token, ticker)
         if not chains:
@@ -170,6 +189,34 @@ def fetch_options_board(user_id: str, ticker: str, requested_expiration: str | N
                              message=f"Robinhood options lookup failed: {e}", fetched_at=now)
 
 
+def fetch_options_boards(
+    user_id: str, tickers: list[str], requested_expiration: str | None = None,
+) -> tuple[list[OptionsBoard], int]:
+    """Fetch boards for multiple tickers (e.g. "options for my portfolio"),
+    minting the access token ONCE and reusing it across all of them instead of
+    re-authenticating per ticker. Returns (boards, truncated_count) --
+    truncated_count is how many tickers beyond MAX_TICKERS_PER_REQUEST were
+    dropped, so the caller can tell the user."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    truncated = max(0, len(tickers) - MAX_TICKERS_PER_REQUEST)
+    tickers = tickers[:MAX_TICKERS_PER_REQUEST]
+
+    access_token = _mint_access_token(user_id)
+    if access_token is None:
+        logger.info("Options board | user=%s tickers=%s: no stored Robinhood credential",
+                    user_id[:8] if user_id else "anon", tickers)
+        return [OptionsBoard(
+            ticker=t.upper().strip(), valid=False,
+            message="Robinhood isn't connected -- connect it from Settings first.",
+            fetched_at=now,
+        ) for t in tickers], truncated
+
+    return [
+        fetch_options_board(user_id, t, requested_expiration=requested_expiration, access_token=access_token)
+        for t in tickers
+    ], truncated
+
+
 def _fmt_price(v: float | None) -> str:
     return f"{v:.2f}" if v is not None else "—"
 
@@ -206,6 +253,21 @@ def format_options_board(board: OptionsBoard) -> str:
             f"| {_fmt_price(c.bid)} | {_fmt_price(c.ask)} | {_fmt_price(c.last)} |"
         )
     return "\n".join(lines)
+
+
+def format_options_boards(boards: list[OptionsBoard], truncated: int = 0) -> str:
+    """Multiple tickers (e.g. "options for my portfolio") -- each board's own
+    template, one after another."""
+    if not boards:
+        return "No tickers to look up options for."
+    sections = [format_options_board(b) for b in boards]
+    text = "\n\n---\n\n".join(sections)
+    if truncated:
+        text += (
+            f"\n\n({truncated} more portfolio holding{'s' if truncated != 1 else ''} not shown -- "
+            f"ask about a specific stock for the rest.)"
+        )
+    return text
 
 
 def make_options_board_tool(user_id: str):
