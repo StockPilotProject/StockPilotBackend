@@ -10,6 +10,7 @@ No order tools are imported anywhere in this module.
 import datetime
 import logging
 import re
+import uuid
 
 from langchain_core.tools import tool
 
@@ -184,9 +185,14 @@ def fetch_options_board(
             contracts=top, message=message, fetched_at=now,
         )
     except robinhood.RobinhoodToolError as e:
-        logger.error("Options board fetch failed | user=%s ticker=%s err=%s", user_id, ticker, e)
+        correlation_id = uuid.uuid4().hex[:12]
+        logger.error(
+            "Options board fetch failed | correlation_id=%s user=%s ticker=%s exc_type=%s detail=%s",
+            correlation_id, user_id, ticker, type(e).__name__, e,
+        )
         return OptionsBoard(ticker=ticker, valid=False,
-                             message=f"Robinhood options lookup failed: {e}", fetched_at=now)
+                             message="Robinhood options lookup is temporarily unavailable.",
+                             fetched_at=now)
 
 
 def fetch_options_boards(
@@ -289,7 +295,11 @@ def make_options_board_tool(user_id: str):
         try:
             return format_options_board(fetch_options_board(user_id, ticker, requested_expiration=expiration_date))
         except Exception as e:
-            logger.error("get_options_board tool error | ticker=%s err=%s", ticker, e)
-            return f"{ticker}: options board error: {e}"
+            correlation_id = uuid.uuid4().hex[:12]
+            logger.error(
+                "get_options_board tool error | correlation_id=%s ticker=%s exc_type=%s detail=%s",
+                correlation_id, ticker, type(e).__name__, e,
+            )
+            return f"{ticker}: options data unavailable"
 
     return get_options_board

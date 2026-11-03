@@ -6,15 +6,33 @@ bundle the synthesis step reasons over.
 Adding a new capability = adding a @tool here and listing it in TOOLS.
 """
 import logging
+import uuid
 from datetime import datetime, timezone
 import yfinance as yf
 from langchain_core.tools import tool
-from app.tools.youtube import get_transcript
+from app.tools.youtube import TranscriptBlocked, get_transcript
 from app.config import LLM
 from app.tools.candle_patterns import identify_patterns
 from app.tools.underlying_context import get_underlying_context, _action_label, _clean_recommendation_key
 
 logger = logging.getLogger(__name__)
+
+
+def _log_tool_error(tool_name: str, exc: BaseException, **context) -> str:
+    """Log an upstream tool exception with a correlation id and return the id.
+
+    The exception TYPE and message are only ever logged server-side. Callers
+    return a static classified message to the LLM/UI so that upstream endpoint,
+    transport, or argument detail cannot leak into the chat answer.
+    """
+    correlation_id = uuid.uuid4().hex[:12]
+    extra = " ".join(f"{k}=%s" for k in context)
+    args = list(context.values())
+    logger.error(
+        "Tool error | tool=%s correlation_id=%s exc_type=%s " + extra + " detail=%s",
+        tool_name, correlation_id, type(exc).__name__, *args, exc,
+    )
+    return correlation_id
 
 _VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y"}
 
@@ -26,7 +44,8 @@ def get_market_data(ticker: str) -> str:
     try:
         info = yf.Ticker(ticker).info
     except Exception as e:
-        return f"{ticker}: market data error: {e}"
+        _log_tool_error("get_market_data", e, ticker=ticker)
+        return f"{ticker}: market data unavailable"
     price = info.get("currentPrice") or info.get("regularMarketPrice")
     if not price:
         return f"{ticker}: no market data (invalid ticker?)"
@@ -47,7 +66,8 @@ def get_candles(ticker: str, period: str = "3mo") -> str:
     try:
         df = yf.Ticker(ticker).history(period=period, interval="1d")
     except Exception as e:
-        return f"{ticker}: candle error: {e}"
+        _log_tool_error("get_candles", e, ticker=ticker, period=period)
+        return f"{ticker}: candle data unavailable"
     if df is None or df.empty:
         return f"{ticker}: no candle data"
     closes = df["Close"]
@@ -66,7 +86,8 @@ def get_news(ticker: str) -> str:
     try:
         items = yf.Ticker(ticker).news[:5]
     except Exception as e:
-        return f"{ticker}: news error: {e}"
+        _log_tool_error("get_news", e, ticker=ticker)
+        return f"{ticker}: news unavailable"
     heads = []
     for n in items:
         c = n.get("content", n)
@@ -86,7 +107,8 @@ def get_analyst_ratings(ticker: str) -> str:
         t = yf.Ticker(ticker)
         info = t.info
     except Exception as e:
-        return f"{ticker}: ratings error: {e}"
+        _log_tool_error("get_analyst_ratings", e, ticker=ticker)
+        return f"{ticker}: analyst ratings unavailable"
 
     lines = [f"{ticker} analyst consensus:"]
     rec = _clean_recommendation_key(info.get("recommendationKey"))
@@ -285,8 +307,24 @@ def get_youtube_transcript(url: str) -> str:
     try:
         _, text = get_transcript(url)
         return f"YouTube transcript:\n{text[:8000]}"
+    except TranscriptBlocked as e:
+        _log_tool_error("get_youtube_transcript", e)
+        return "transcript unavailable"
+    except ValueError as e:
+        # ValueError is raised by get_transcript for input/content-level problems
+        # (bad URL, no captions, private video). The caller input is already
+        # under the user's control, so echoing the ValueError text itself does
+        # not leak internal/upstream detail. We still redact the generic
+        # "Could not fetch transcript: ..." wrapper, which embeds raw
+        # requests/urllib3/proxy exception text.
+        msg = str(e)
+        if msg.startswith("Could not fetch transcript"):
+            _log_tool_error("get_youtube_transcript", e)
+            return "transcript unavailable"
+        return f"transcript unavailable: {msg}"
     except Exception as e:
-        return f"transcript error: {e}"
+        _log_tool_error("get_youtube_transcript", e)
+        return "transcript unavailable"
 
 
 @tool

@@ -77,7 +77,11 @@ def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: s
             try:
                 out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
             except Exception as e:
-                out = f"tool error: {e}"
+                logger.error(
+                    "run_answer | tool invocation failed | tool=%s exc_type=%s detail=%s",
+                    tc.get("name"), type(e).__name__, e,
+                )
+                out = "tool error: temporarily unavailable"
             msgs.append(ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"]))
 
     # Hop budget exhausted — force a final answer from what we have.
