@@ -109,5 +109,11 @@ def get_transcript(url: str) -> tuple[str, str]:
     except (NoTranscriptFound, TranscriptsDisabled):
         raise ValueError(f"No transcript available for video {video_id}. The creator may have disabled captions.")
     except Exception as e:
-        logger.error("Transcript fetch failed for %s: %s", video_id, e)
-        raise ValueError(f"Could not fetch transcript: {e}")
+        # The raw exception text from requests/urllib3 or the transcript library
+        # can embed outbound proxy URL / credential / endpoint detail. Log it
+        # server-side only and raise a redacted error for callers to relay.
+        logger.error(
+            "Transcript fetch failed for %s | exc_type=%s detail=%s",
+            video_id, type(e).__name__, e,
+        )
+        raise ValueError("Could not fetch transcript")

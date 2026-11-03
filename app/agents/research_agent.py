@@ -124,7 +124,11 @@ def run_research(
             try:
                 out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
             except Exception as e:
-                out = f"tool error: {e}"
+                logger.error(
+                    "run_research | tool invocation failed | tool=%s exc_type=%s detail=%s",
+                    tc.get("name"), type(e).__name__, e,
+                )
+                out = "tool error: temporarily unavailable"
             tm = ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"])
             msgs.append(tm)
             tool_messages.append(tm)

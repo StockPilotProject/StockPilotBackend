@@ -300,4 +300,10 @@ def get_underlying_context(ticker: str) -> str:
     try:
         return format_underlying_context(fetch_underlying_context(ticker))
     except Exception as e:
-        return f"{ticker}: underlying context error: {e}"
+        import uuid as _uuid
+        correlation_id = _uuid.uuid4().hex[:12]
+        logger.error(
+            "Tool error | tool=get_underlying_context correlation_id=%s exc_type=%s ticker=%s detail=%s",
+            correlation_id, type(e).__name__, ticker, e,
+        )
+        return f"{ticker}: underlying context unavailable"
