@@ -19,8 +19,12 @@ create table if not exists public.strategies (
     created_at     timestamptz default now()
 );
 
--- No RLS — strategies are shared read-only knowledge, not per-user data.
--- Backend reads via service_role; no writes from the frontend.
+-- Row Level Security is enabled in migration 009_strategies_rls.sql.
+-- Rationale: migration 004_fact_ledger.sql added analyst_id/source_url/user_id
+-- to this table, so it now stores per-user, analyst-attributed rows alongside
+-- the built-in shared patterns (analyst_id is null). All writes must go
+-- through the service_role backend; see 009_strategies_rls.sql for the
+-- read policy and the REVOKE of default anon/authenticated write grants.
 
 -- ============================================================
 -- Seed: 25 well-known candlestick patterns
