@@ -87,12 +87,36 @@ def _purge_expired() -> None:
 
 
 # ---------------- Authorization URL ----------------
-def build_authorization_url(user_id: str) -> str:
+def build_authorization_url(user_id: str, bind_browser: bool = False) -> str | tuple[str, str]:
+    """
+    Build a Robinhood authorization URL and record pending PKCE state.
+
+    When ``bind_browser`` is True this returns ``(url, browser_binding)`` where
+    ``browser_binding`` is a random, high-entropy nonce. The caller must plant
+    that nonce in an HttpOnly, SameSite=Lax cookie on the user's browser; the
+    callback endpoint then presents it back and ``consume_state`` verifies it
+    matches the SHA-256 hash recorded in the pending entry. This closes the
+    attack where an authenticated user mints a `state` bound to their own id
+    and hands the resulting robinhood.com link to a victim — the victim's
+    browser will not carry the attacker's cookie, so ``consume_state`` will
+    refuse to release the pending entry.
+
+    When ``bind_browser`` is False the pre-existing single-return behavior is
+    preserved for CLI probe scripts (scripts/rh_probe.py, scripts/
+    rh_options_probe.py) that run in a single trusted process and never expose
+    the pending state over the network.
+    """
     _purge_expired()
     client_id = _get_client_id()
     verifier, challenge = _make_pkce()
     state = secrets.token_urlsafe(24)
-    _pending[state] = {"user_id": user_id, "code_verifier": verifier, "created": time.time()}
+
+    entry: dict = {"user_id": user_id, "code_verifier": verifier, "created": time.time()}
+    browser_binding: str | None = None
+    if bind_browser:
+        browser_binding = secrets.token_urlsafe(32)
+        entry["browser_binding_hash"] = hashlib.sha256(browser_binding.encode()).hexdigest()
+    _pending[state] = entry
 
     from urllib.parse import urlencode
     params = {
@@ -104,13 +128,36 @@ def build_authorization_url(user_id: str) -> str:
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    return f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+    url = f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+    if bind_browser:
+        return url, browser_binding  # type: ignore[return-value]
+    return url
 
 
-def consume_state(state: str) -> dict | None:
-    """Pop and return the pending entry for a state (one-time use)."""
+def consume_state(state: str, browser_binding: str | None = None) -> dict | None:
+    """
+    Pop and return the pending entry for a state (one-time use).
+
+    If the pending entry was created with ``bind_browser=True`` (i.e. it has a
+    ``browser_binding_hash``), the caller MUST pass the matching
+    ``browser_binding`` value — typically read from the HttpOnly cookie set at
+    connect time. The entry is still consumed on mismatch (one-time use is
+    preserved so a stolen `state` cannot be retried), but ``None`` is
+    returned so the caller aborts before exchanging the code or writing any
+    broker rows under the originally-recorded user_id.
+    """
     _purge_expired()
-    return _pending.pop(state, None)
+    entry = _pending.pop(state, None)
+    if entry is None:
+        return None
+    expected_hash = entry.get("browser_binding_hash")
+    if expected_hash is not None:
+        if not browser_binding:
+            return None
+        provided_hash = hashlib.sha256(browser_binding.encode()).hexdigest()
+        if not secrets.compare_digest(provided_hash, expected_hash):
+            return None
+    return entry
 
 
 # ---------------- Token exchange ----------------
