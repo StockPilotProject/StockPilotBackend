@@ -84,10 +84,16 @@ def _extract_json(text: str) -> dict:
     return json.loads(m.group() if m else text)
 
 
-def identify_patterns(llm: BaseChatModel, ticker: str, period: str = "3mo") -> str:
+def identify_patterns(llm: BaseChatModel, ticker: str, period: str = "3mo", user_id: str | None = None) -> str:
     """
     Main entry point. Returns a formatted string describing detected patterns
     and their interpretations, ready to be added to the context bundle.
+
+    user_id scopes the strategies lookup so that only built-in patterns and
+    the requesting user's own analyst-sourced rows are consulted; another
+    tenant's analyst-sourced row (potentially carrying attacker-chosen
+    interpretation text from a hostile YouTube transcript) can never land
+    in this user's context bundle.
     """
     table = _ohlc_table(ticker, period)
     if not table:
@@ -109,9 +115,11 @@ def identify_patterns(llm: BaseChatModel, ticker: str, period: str = "3mo") -> s
     if not patterns:
         return f"{ticker} candle patterns ({period}): no clear patterns detected. Trend: {trend}."
 
-    # Fetch interpretations from the strategies table for matched pattern names
+    # Fetch interpretations from the strategies table for matched pattern names.
+    # Scope to the caller's tenant: built-ins (user_id IS NULL) plus the
+    # requesting user's own rows, never another tenant's analyst-sourced row.
     names = [p["name"] for p in patterns]
-    strategy_rows = store.get_strategies_by_names(names)
+    strategy_rows = store.get_strategies_by_names(names, user_id=user_id)
     interp_map = {row["name"]: row for row in strategy_rows}
 
     lines = [f"{ticker} candle patterns ({period}) — trend: {trend}"]

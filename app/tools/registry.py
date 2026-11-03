@@ -294,8 +294,33 @@ def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
     """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
     patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
     dates, signal direction, and stored interpretation from the strategy library.
-    Call this for EVERY evaluate request — it is a required part of the context bundle."""
-    return identify_patterns(LLM, ticker, period)
+    Call this for EVERY evaluate request — it is a required part of the context bundle.
+
+    This unscoped variant only reads built-in patterns; the graph swaps in a
+    user-scoped version via make_identify_candle_patterns_tool() so a tenant's
+    own analyst-sourced overrides are included while other tenants' rows stay
+    out of their context bundle."""
+    return identify_patterns(LLM, ticker, period, user_id=None)
+
+
+def make_identify_candle_patterns_tool(user_id: str):
+    """Return an identify_candle_patterns tool bound to a specific user_id.
+
+    Scoping the strategies lookup to the requesting user prevents another
+    tenant's analyst-sourced strategy row (whose interpretation text was
+    LLM-extracted from an attacker-influenced YouTube transcript) from
+    being read into this user's candle-pattern context.
+    """
+
+    @tool
+    def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
+        """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
+        patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
+        dates, signal direction, and stored interpretation from the strategy library.
+        Call this for EVERY evaluate request — it is a required part of the context bundle."""
+        return identify_patterns(LLM, ticker, period, user_id=user_id)
+
+    return identify_candle_patterns
 
 
 def make_analyst_facts_tool(user_id: str):
