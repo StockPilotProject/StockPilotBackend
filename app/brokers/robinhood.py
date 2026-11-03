@@ -42,10 +42,19 @@ REDIRECT_URI = os.getenv(
 )
 
 # --- In-memory state (dev). Production: move client_id to config and pending
-# state to a short-lived table so it survives restarts / multiple processes. ---
+# state to a short-lived table so it survives restarts / multiple processes.
+# Each pending entry additionally stores `binding_hash`: the SHA256 of a
+# random secret set as an HttpOnly SameSite=Lax cookie on the browser that
+# started the flow. The callback MUST present the matching secret, which
+# cross-site navigations (phishing redirects to robinhood.com and back) do
+# NOT carry, so an attacker-initiated authorization URL will fail even if a
+# victim completes the consent. ---
 _client_id: str | None = None
-_pending: dict[str, dict] = {}  # state -> {user_id, code_verifier, created}
+_pending: dict[str, dict] = {}  # state -> {user_id, code_verifier, binding_hash, created}
 _PENDING_TTL = 600  # seconds
+
+# Name of the cookie that carries the per-flow binding secret.
+BINDING_COOKIE_NAME = "rh_oauth_bind"
 
 
 # ---------------- PKCE ----------------
@@ -86,13 +95,39 @@ def _purge_expired() -> None:
         _pending.pop(state, None)
 
 
+def _hash_binding(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
 # ---------------- Authorization URL ----------------
-def build_authorization_url(user_id: str) -> str:
+def build_authorization_url(user_id: str, *, with_binding: bool = False):
+    """
+    Build a Robinhood PKCE authorization URL.
+
+    By default returns the URL string (preserved for dev probe scripts that
+    drive the flow interactively from a terminal). When `with_binding=True`
+    (used by the HTTP endpoint) returns `(url, binding_secret)` and stores
+    the SHA256 of the secret alongside the pending entry so that the
+    callback can verify the browser that started the flow is the one that
+    is completing it.
+    """
     _purge_expired()
     client_id = _get_client_id()
     verifier, challenge = _make_pkce()
     state = secrets.token_urlsafe(24)
-    _pending[state] = {"user_id": user_id, "code_verifier": verifier, "created": time.time()}
+
+    binding_secret: str | None = None
+    binding_hash: str | None = None
+    if with_binding:
+        binding_secret = secrets.token_urlsafe(32)
+        binding_hash = _hash_binding(binding_secret)
+
+    _pending[state] = {
+        "user_id": user_id,
+        "code_verifier": verifier,
+        "binding_hash": binding_hash,
+        "created": time.time(),
+    }
 
     from urllib.parse import urlencode
     params = {
@@ -104,13 +139,37 @@ def build_authorization_url(user_id: str) -> str:
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    return f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+    url = f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+    if with_binding:
+        return url, binding_secret
+    return url
 
 
-def consume_state(state: str) -> dict | None:
-    """Pop and return the pending entry for a state (one-time use)."""
+def consume_state(state: str, binding_secret: str | None = None) -> dict | None:
+    """
+    Pop and return the pending entry for a state (one-time use).
+
+    If the stored entry recorded a `binding_hash` (i.e. the flow was started
+    via the authenticated HTTP endpoint, which also set an HttpOnly cookie
+    on the initiator's browser), the caller MUST supply the matching
+    `binding_secret` from that cookie. On any mismatch (missing cookie,
+    wrong value, or no pending entry at all) the entry is discarded and
+    None is returned, so an attacker-initiated authorization URL completed
+    by a third-party victim's browser cannot be used to link that victim's
+    brokerage credential to the attacker's account.
+    """
     _purge_expired()
-    return _pending.pop(state, None)
+    entry = _pending.pop(state, None)
+    if entry is None:
+        return None
+    expected = entry.get("binding_hash")
+    if expected is not None:
+        if not binding_secret:
+            return None
+        provided = _hash_binding(binding_secret)
+        if not secrets.compare_digest(expected, provided):
+            return None
+    return entry
 
 
 # ---------------- Token exchange ----------------
