@@ -43,11 +43,22 @@ app.include_router(sessions_router, prefix="/api")
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     import logging
+    import uuid
+    correlation_id = uuid.uuid4().hex
     logger = logging.getLogger("app.main")
-    logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    # Log the real error server-side (operators can correlate via the id);
+    # never return the raw exception string to the client, as it can leak
+    # internal details such as PostgREST/Postgres table and constraint names.
+    logger.exception(
+        "Unhandled error on %s %s [correlation_id=%s]: %s",
+        request.method, request.url.path, correlation_id, str(exc),
+    )
     return JSONResponse(
         status_code=500,
-        content={"error": str(exc)},
+        content={
+            "error": "Internal server error",
+            "correlation_id": correlation_id,
+        },
     )
 
 
