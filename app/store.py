@@ -222,7 +222,13 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
+    """Upsert an analyst-sourced strategy for a specific (user, analyst) pair.
+
+    IMPORTANT: the conflict target is scoped to (user_id, analyst_id, name) so
+    that one tenant's ingestion can never overwrite another tenant's row or the
+    built-in (user_id IS NULL AND analyst_id IS NULL) seed rows. See migration
+    009_strategies_tenant_scoped.sql for the matching partial unique indexes.
+    """
     service_client().table("strategies").upsert({
         "name": strategy["name"],
         "category": "single",  # analyst strategies default to single; can be overridden
@@ -236,7 +242,7 @@ def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: 
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,analyst_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -309,14 +315,63 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
     return res.data or []
 
 
-def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+def get_builtin_strategies_by_names(names: list[str]) -> list[dict]:
+    """Fetch BUILT-IN (seed) strategy rows only.
+
+    Built-in rows are the deployment-wide reference pattern library seeded in
+    migration 003 and are identified by `analyst_id IS NULL AND user_id IS NULL`.
+    This is the only safe source for the shared pattern interpretation/stance
+    rendered into the LLM context bundle, because any tenant-written row could
+    carry attacker-controlled text (prompt injection / cross-tenant poisoning).
+    """
     if not names:
         return []
-    res = service_client().table("strategies").select(
-        "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
+    res = (
+        service_client()
+        .table("strategies")
+        .select("name, signal, pattern_type, interpretation, stance_hint, reliability")
+        .in_("name", names)
+        .is_("analyst_id", "null")
+        .is_("user_id", "null")
+        .execute()
+    )
     return res.data or []
+
+
+def get_user_analyst_strategies_by_names(user_id: str, names: list[str]) -> list[dict]:
+    """Fetch the requesting user's own analyst-sourced strategy rows for these names.
+
+    Returned rows are strictly scoped to `user_id`. Callers MUST treat the
+    free-text fields (`interpretation`, `description`) as untrusted third-party
+    content when rendering them into prompts (delimit/label them explicitly).
+    """
+    if not user_id or not names:
+        return []
+    res = (
+        service_client()
+        .table("strategies")
+        .select(
+            "name, signal, pattern_type, interpretation, stance_hint, reliability, source_url, "
+            "analyst_sources(handle)"
+        )
+        .eq("user_id", user_id)
+        .in_("name", names)
+        .not_.is_("analyst_id", "null")
+        .execute()
+    )
+    return res.data or []
+
+
+def get_strategies_by_names(names: list[str]) -> list[dict]:
+    """Backward-compatible wrapper. Returns BUILT-IN rows only.
+
+    Historically this read the whole `strategies` table unscoped, which allowed
+    cross-tenant content poisoning. Any existing caller gets the safe,
+    seed-only behavior; new code should call `get_builtin_strategies_by_names`
+    (and, if it has a verified user_id, merge `get_user_analyst_strategies_by_names`
+    as explicitly delimited untrusted content).
+    """
+    return get_builtin_strategies_by_names(names)
 
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:

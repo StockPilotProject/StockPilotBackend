@@ -11,7 +11,7 @@ import re
 import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
-from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool
+from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool, make_identify_candle_patterns_tool
 from app.tools.options_board import make_options_board_tool
 from app.agents.detail_extraction import extract_detail, extract_options_board
 from app.models.analysis import AnalysisResult
@@ -89,7 +89,11 @@ def run_research(
     user_id: str = "",
 ) -> list[AnalysisResult]:
     logger.info("run_research | user=%s tickers=%s", user_id[:8] if user_id else "anon", tickers)
-    tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
+    tools = TOOLS + [
+        make_identify_candle_patterns_tool(user_id),
+        make_analyst_facts_tool(user_id),
+        make_all_analyst_facts_tool(user_id),
+    ]
     trades_user = config.is_trades_user(user_id)
     options_bullet = ""
     if trades_user:

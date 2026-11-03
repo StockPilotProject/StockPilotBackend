@@ -294,8 +294,34 @@ def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
     """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
     patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
     dates, signal direction, and stored interpretation from the strategy library.
-    Call this for EVERY evaluate request — it is a required part of the context bundle."""
+    Call this for EVERY evaluate request — it is a required part of the context bundle.
+
+    NOTE: this unscoped variant returns ONLY the built-in (deployment-wide seed)
+    interpretations. For per-user analyst commentary to be merged in (and
+    labeled as untrusted third-party content), callers must inject the
+    user-bound tool returned by `make_identify_candle_patterns_tool(user_id)`.
+    """
     return identify_patterns(LLM, ticker, period)
+
+
+def make_identify_candle_patterns_tool(user_id: str):
+    """Return an `identify_candle_patterns` tool bound to a specific `user_id`.
+
+    The tool reads authoritative pattern interpretations from the built-in
+    `strategies` seed rows only (never from other tenants' writes), and
+    additionally merges THIS user's own analyst-sourced commentary — clearly
+    delimited as untrusted third-party content — for the downstream LLM.
+    """
+
+    @tool
+    def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
+        """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
+        patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
+        dates, signal direction, and stored interpretation from the strategy library.
+        Call this for EVERY evaluate request — it is a required part of the context bundle."""
+        return identify_patterns(LLM, ticker, period, user_id=user_id)
+
+    return identify_candle_patterns
 
 
 def make_analyst_facts_tool(user_id: str):
@@ -389,6 +415,8 @@ TOOLS = [
     get_market_movers,
     get_earnings_report,
     get_youtube_transcript,
-    identify_candle_patterns,
 ]
-# get_analyst_facts is user-scoped; injected per-request in graph.py via make_analyst_facts_tool()
+# get_analyst_facts and identify_candle_patterns are user-scoped; injected
+# per-request in graph.py / research_agent.py via make_analyst_facts_tool()
+# and make_identify_candle_patterns_tool() so that each caller's per-tenant
+# analyst commentary is merged under its own user_id and never crosses tenants.
