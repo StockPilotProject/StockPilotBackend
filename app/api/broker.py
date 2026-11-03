@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 import os
 from app.auth import get_current_user_id
-from app import store, broker_crypto
+from app import store, broker_crypto, config
 from app.portfolio.sources import get_broker_source, available_brokers
 from app.brokers import robinhood, robinhood_mock
 
@@ -112,12 +112,31 @@ def robinhood_callback(code: str = "", state: str = "", error: str = ""):
         # §5): persist the refresh token, encrypted, so options data can be
         # queried later without re-doing this OAuth dance every chat turn.
         # The access token above is still never persisted.
+        #
+        # Gate: the only consumer of this credential is the account-gated
+        # options board (app/tools/options_board.py), which is structurally
+        # limited to `TRADES_ENABLED_USER_ID` via `config.is_trades_user`.
+        # For every other user the holdings sync MUST stay ephemeral — this
+        # matches the "Nothing is stored" consent the user accepted
+        # (RobinhoodConsentModal.jsx) and DESIGN.md / trades-execution-design.md
+        # §5 ("Holdings sync stays ephemeral — this reversal applies only to
+        # the trades execution path"). The refresh token is simply dropped
+        # (goes out of scope with `token`) for non-gated users.
         refresh_token = token.get("refresh_token")
-        if refresh_token:
+        if refresh_token and config.is_trades_user(pending["user_id"]):
             store.save_broker_credential(
                 pending["user_id"], "robinhood",
                 broker_crypto.encrypt(refresh_token),
                 token.get("scope"),
+            )
+            logger.info(
+                "Robinhood credential persisted (trades-enabled user) | user=%s",
+                pending["user_id"],
+            )
+        elif refresh_token:
+            logger.info(
+                "Robinhood refresh token discarded per no-storage consent | user=%s",
+                pending["user_id"],
             )
     except Exception as e:
         logger.error("Robinhood callback failed: %s", e)
