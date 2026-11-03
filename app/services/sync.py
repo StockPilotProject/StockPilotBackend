@@ -5,14 +5,19 @@ sync_analyst(user_id, analyst_row) → SyncResult
 sync_all_analysts(user_id)         → list[SyncResult]
 """
 import logging
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+
+from googleapiclient.errors import HttpError
 
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
 from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_video
 from app.tools.youtube import TranscriptBlocked
+from app.log_redaction import redact_secrets
 from app import store
+
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +57,44 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
     try:
         videos = fetch_new_videos(channel_url, since)
+    except HttpError as e:
+        # The YouTube Data API client raises HttpError on any non-2xx response.
+        # Its str/repr embeds self.uri, which contains `key=<YOUTUBE_API_KEY>`
+        # because the discovery client appends the developer key to every
+        # request URL. Never put that string in a client-visible field or in
+        # a log line unscrubbed. Classify by status, emit a stable message
+        # plus a correlation id, and log structured status/details only.
+        correlation_id = uuid.uuid4().hex[:12]
+        status = getattr(getattr(e, "resp", None), "status", None)
+        if status == 403:
+            classified = "channel fetch failed (upstream quota or permission denied)"
+        elif status == 404:
+            classified = "channel fetch failed (channel not found upstream)"
+        elif status == 429:
+            classified = "channel fetch failed (upstream rate limited)"
+        elif isinstance(status, int) and 500 <= status < 600:
+            classified = "channel fetch failed (upstream service error)"
+        else:
+            classified = "channel fetch failed (upstream error)"
+        result.errors.append(f"{classified} [ref={correlation_id}]")
+        # Log only structured, non-sensitive fields. error_details is a parsed
+        # JSON payload from the API and does not include the request URI.
+        error_details = getattr(e, "error_details", None)
+        logger.error(
+            "sync | %s channel fetch failed ref=%s status=%s details=%s",
+            analyst["handle"], correlation_id, status, error_details,
+        )
+        return result
     except Exception as e:
-        result.errors.append(f"Channel fetch failed: {e}")
-        logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
+        # Fallback: any other upstream failure. Do NOT interpolate the raw
+        # exception into a client-visible field — third-party libraries can
+        # embed secrets in their exception text. Scrub before logging too.
+        correlation_id = uuid.uuid4().hex[:12]
+        result.errors.append(f"channel fetch failed (unexpected error) [ref={correlation_id}]")
+        logger.error(
+            "sync | %s channel fetch failed ref=%s type=%s: %s",
+            analyst["handle"], correlation_id, type(e).__name__, redact_secrets(str(e)),
+        )
         return result
 
     now = datetime.now(timezone.utc)
@@ -73,8 +113,17 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
             # untouched — once a residential proxy is configured, the next sync
             # re-checks this same window instead of having silently skipped past
             # these videos. Report it so it doesn't look like "0 new videos."
-            result.errors.append(f"Transcript fetch blocked by YouTube (IP throttled): {e}")
-            logger.error("sync | %s: transcript fetch blocked, aborting run: %s", analyst["handle"], e)
+            # Do not include the raw exception text in the client-visible
+            # error — return a static classified message plus a correlation id
+            # and keep the redacted detail in server logs only.
+            correlation_id = uuid.uuid4().hex[:12]
+            result.errors.append(
+                f"transcript fetch blocked by YouTube (IP throttled) [ref={correlation_id}]"
+            )
+            logger.error(
+                "sync | %s: transcript fetch blocked, aborting run ref=%s: %s",
+                analyst["handle"], correlation_id, redact_secrets(str(e)),
+            )
             return result
 
         if not transcript:
@@ -142,8 +191,20 @@ def sync_all_users() -> list[SyncResult]:
             try:
                 results.append(sync_analyst(user_id, analyst))
             except Exception as e:
-                logger.error("sync | %s failed: %s", analyst["handle"], e)
-                results.append(SyncResult(analyst_id=analyst["id"], handle=analyst["handle"], errors=[str(e)]))
+                # Never surface raw exception text to clients or unscrubbed
+                # logs — third-party libraries can embed credentials in their
+                # exception messages (e.g. googleapiclient HttpError URIs).
+                correlation_id = uuid.uuid4().hex[:12]
+                logger.error(
+                    "sync | %s failed ref=%s type=%s: %s",
+                    analyst["handle"], correlation_id, type(e).__name__,
+                    redact_secrets(str(e)),
+                )
+                results.append(SyncResult(
+                    analyst_id=analyst["id"],
+                    handle=analyst["handle"],
+                    errors=[f"sync failed (unexpected error) [ref={correlation_id}]"],
+                ))
 
     logger.info("sync | daily cron complete: %d analyst(s) synced", len(results))
     return results
