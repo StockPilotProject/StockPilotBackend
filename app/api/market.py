@@ -1,4 +1,6 @@
 import logging
+import re
+import uuid
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import get_current_user_id
@@ -9,6 +11,10 @@ router = APIRouter()
 
 _VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
 _VALID_INTERVALS = {"1d", "1wk", "1mo"}
+# Allow common equity/ETF symbol characters: letters, digits, dot, dash, caret.
+# Keeps symbols like BRK.B, RDS-A and index tickers like ^GSPC usable while
+# rejecting arbitrary user-controlled strings before they reach yfinance.
+_TICKER_RE = re.compile(r"^[A-Za-z0-9.\-\^]{1,15}$")
 
 
 @router.get("/market/vix")
@@ -30,8 +36,12 @@ def search_stocks(q: str, user_id: str = Depends(get_current_user_id)):
         s = yf.Search(q, max_results=8)
         quotes = s.quotes or []
     except Exception as e:
-        logger.error("Stock search failed for %r: %s", q, e)
-        raise HTTPException(status_code=502, detail=f"Search error: {e}")
+        correlation_id = uuid.uuid4().hex
+        logger.error("Stock search failed for %r [cid=%s]: %s", q, correlation_id, e)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream market data unavailable (ref {correlation_id})",
+        )
 
     results = [
         {
@@ -54,6 +64,8 @@ def get_candles(
     user_id: str = Depends(get_current_user_id),
 ):
     """OHLC candle data for a ticker, for charting and (later) pattern detection."""
+    if not _TICKER_RE.match(ticker or ""):
+        raise HTTPException(status_code=400, detail="Invalid ticker symbol")
     if period not in _VALID_PERIODS:
         period = "6mo"
     if interval not in _VALID_INTERVALS:
@@ -62,8 +74,12 @@ def get_candles(
     try:
         df = yf.Ticker(ticker).history(period=period, interval=interval)
     except Exception as e:
-        logger.error("Candle fetch failed for %s: %s", ticker, e)
-        raise HTTPException(status_code=502, detail=f"Market data error: {e}")
+        correlation_id = uuid.uuid4().hex
+        logger.error("Candle fetch failed for %s [cid=%s]: %s", ticker, correlation_id, e)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream market data unavailable (ref {correlation_id})",
+        )
 
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"No candle data for {ticker.upper()}")
