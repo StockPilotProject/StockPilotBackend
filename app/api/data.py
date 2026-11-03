@@ -1,13 +1,38 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import Optional
+import logging
+import uuid
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
+
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
 from app.services.youtube_monitor import channel_exists
 from app import store
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+AnalystPlatform = Literal["youtube", "twitter", "instagram"]
+
+
+def _store_call(fn, *args, not_found_msg: str = "Resource not found", **kwargs):
+    """Invoke a store function and translate backend/db errors into clean
+    HTTP responses so raw PostgREST/Postgres text never reaches the client.
+    Validation-shaped failures become 400; a missing row surfaces as 404.
+    The original exception is logged for operators.
+    """
+    try:
+        return fn(*args, **kwargs)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - storage layer raises many types
+        logger.exception("Storage call %s failed", getattr(fn, "__name__", "<fn>"))
+        msg = str(exc).lower()
+        if "not found" in msg or "no rows" in msg:
+            raise HTTPException(status_code=404, detail=not_found_msg) from exc
+        raise HTTPException(status_code=400, detail="Invalid request") from exc
 
 
 # ---------------- Holdings ----------------
@@ -38,9 +63,31 @@ def remove_holding(ticker: str, user_id: str = Depends(get_current_user_id)):
 
 # ---------------- Analysts ----------------
 class AnalystIn(BaseModel):
-    platform: str
-    handle: str
-    url: Optional[str] = None
+    platform: AnalystPlatform
+    handle: str = Field(..., min_length=1, max_length=200)
+    url: Optional[str] = Field(default=None, max_length=2048)
+
+    @field_validator("platform", mode="before")
+    @classmethod
+    def _normalise_platform(cls, v):
+        # Normalise case before Literal validation so e.g. "YouTube" is
+        # accepted and routed to the youtube-specific channel_exists check
+        # instead of silently bypassing it.
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+    @field_validator("url")
+    @classmethod
+    def _check_url_scheme(cls, v):
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            return None
+        if not (v.startswith("http://") or v.startswith("https://")):
+            raise ValueError("url must be an http(s) URL")
+        return v
 
 
 @router.get("/analysts")
@@ -78,27 +125,36 @@ def add_analyst(body: AnalystIn, user_id: str = Depends(get_current_user_id)):
             status_code=400,
             detail=f"Analyst @{handle} not found on YouTube. Check the handle and try again.",
         )
-    saved = store.add_analyst(user_id, body.platform, handle, url)
+    saved = _store_call(
+        store.add_analyst, user_id, body.platform, handle, url,
+        not_found_msg="Analyst not found",
+    )
     return {"analyst": saved}
 
 
 @router.delete("/analysts/{analyst_id}")
-def remove_analyst(analyst_id: str, user_id: str = Depends(get_current_user_id)):
-    store.delete_analyst(user_id, analyst_id)
-    return {"deleted": analyst_id}
+def remove_analyst(analyst_id: uuid.UUID, user_id: str = Depends(get_current_user_id)):
+    _store_call(
+        store.delete_analyst, user_id, str(analyst_id),
+        not_found_msg="Analyst not found",
+    )
+    return {"deleted": str(analyst_id)}
 
 
 # ---------------- Evaluations ----------------
 @router.get("/evaluations")
-def list_evaluations(limit: int = 20, user_id: str = Depends(get_current_user_id)):
-    return {"evaluations": store.get_recent_evaluations(user_id, limit)}
+def list_evaluations(
+    limit: int = Query(default=20, ge=1, le=100),
+    user_id: str = Depends(get_current_user_id),
+):
+    return {"evaluations": _store_call(store.get_recent_evaluations, user_id, limit)}
 
 
 # ---------------- Analyst digest ----------------
 @router.get("/analyst-digest")
 def analyst_digest(
-    analyst: Optional[str] = None,
-    limit: int = 30,
+    analyst: Optional[str] = Query(default=None, max_length=200),
+    limit: int = Query(default=30, ge=1, le=100),
     user_id: str = Depends(get_current_user_id),
 ):
     """Structured 'what did my analysts say' data — grouped by analyst,
@@ -171,7 +227,10 @@ class AnalystNarrativeResponse(BaseModel):
 
 
 @router.get("/analyst-digest/narrative", response_model=AnalystNarrativeResponse)
-def analyst_digest_narrative(analyst: str, user_id: str = Depends(get_current_user_id)):
+def analyst_digest_narrative(
+    analyst: str = Query(..., min_length=1, max_length=200),
+    user_id: str = Depends(get_current_user_id),
+):
     """Explicit opt-in narrative for 'give me detail on analyst X' requests. Takes the
     same DB-filtered facts/strategies as the structured digest and asks the LLM to
     write a grounded breakdown — the structured digest itself stays LLM-free."""
