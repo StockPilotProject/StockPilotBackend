@@ -42,12 +42,28 @@ app.include_router(sessions_router, prefix="/api")
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
+    """Catch-all handler.
+
+    IMPORTANT: never serialize the exception into the HTTP body. Upstream
+    libraries embed secrets in their exception strings — e.g.
+    `googleapiclient.errors.HttpError` renders the full request URI, which
+    includes `key=<YOUTUBE_API_KEY>`, and `postgrest.APIError` renders the
+    raw Postgres message/details/hint/code (internal schema detail from the
+    service-role, RLS-bypassing client). We return a fixed generic body
+    plus a correlation id, and keep the full traceback server-side.
+    """
     import logging
+    import uuid
     logger = logging.getLogger("app.main")
-    logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    request_id = str(uuid.uuid4())
+    logger.error(
+        "Unhandled error on %s %s (request_id=%s)",
+        request.method, request.url.path, request_id,
+        exc_info=exc,
+    )
     return JSONResponse(
         status_code=500,
-        content={"error": str(exc)},
+        content={"error": "internal_error", "request_id": request_id},
     )
 
 

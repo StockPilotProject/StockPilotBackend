@@ -10,7 +10,11 @@ from datetime import datetime, timedelta, timezone
 
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
-from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_video
+from app.services.youtube_monitor import (
+    fetch_new_videos,
+    fetch_transcript_for_video,
+    YouTubeAPIError,
+)
 from app.tools.youtube import TranscriptBlocked
 from app import store
 
@@ -52,9 +56,21 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
     try:
         videos = fetch_new_videos(channel_url, since)
-    except Exception as e:
+    except YouTubeAPIError as e:
+        # Known, already-sanitized upstream error — safe to surface.
         result.errors.append(f"Channel fetch failed: {e}")
         logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
+        return result
+    except Exception as e:
+        # Unknown failure — don't let `str(e)` reach the client. Upstream
+        # libraries (googleapiclient, postgrest, etc.) embed secrets and
+        # internal detail in their exception strings; this error list is
+        # returned verbatim in POST /api/sync/analysts' 200 body.
+        logger.exception(
+            "sync | %s channel fetch failed with unexpected error",
+            analyst["handle"],
+        )
+        result.errors.append("Channel fetch failed (internal error)")
         return result
 
     now = datetime.now(timezone.utc)
@@ -142,8 +158,16 @@ def sync_all_users() -> list[SyncResult]:
             try:
                 results.append(sync_analyst(user_id, analyst))
             except Exception as e:
-                logger.error("sync | %s failed: %s", analyst["handle"], e)
-                results.append(SyncResult(analyst_id=analyst["id"], handle=analyst["handle"], errors=[str(e)]))
+                # Do NOT propagate str(e) into the result payload — upstream
+                # library exception strings embed secrets (googleapiclient
+                # request URI contains key=<YOUTUBE_API_KEY>) and internal
+                # Postgres detail. Keep the real traceback server-side.
+                logger.exception("sync | %s failed", analyst["handle"])
+                results.append(SyncResult(
+                    analyst_id=analyst["id"],
+                    handle=analyst["handle"],
+                    errors=["sync failed (internal error)"],
+                ))
 
     logger.info("sync | daily cron complete: %d analyst(s) synced", len(results))
     return results
