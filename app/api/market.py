@@ -31,7 +31,7 @@ def search_stocks(q: str, user_id: str = Depends(get_current_user_id)):
         quotes = s.quotes or []
     except Exception as e:
         logger.error("Stock search failed for %r: %s", q, e)
-        raise HTTPException(status_code=502, detail=f"Search error: {e}")
+        raise HTTPException(status_code=502, detail="Market data provider unavailable")
 
     results = [
         {
@@ -63,7 +63,7 @@ def get_candles(
         df = yf.Ticker(ticker).history(period=period, interval=interval)
     except Exception as e:
         logger.error("Candle fetch failed for %s: %s", ticker, e)
-        raise HTTPException(status_code=502, detail=f"Market data error: {e}")
+        raise HTTPException(status_code=502, detail="Market data provider unavailable")
 
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"No candle data for {ticker.upper()}")

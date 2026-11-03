@@ -300,4 +300,5 @@ def get_underlying_context(ticker: str) -> str:
     try:
         return format_underlying_context(fetch_underlying_context(ticker))
     except Exception as e:
-        return f"{ticker}: underlying context error: {e}"
+        logger.error("get_underlying_context failed for %s: %s", ticker, e)
+        return f"{ticker}: underlying context unavailable"
