@@ -2,6 +2,8 @@ import logging
 import sys
 from datetime import datetime, timezone
 
+from app.log_redaction import SecretRedactionFilter
+
 
 class StockPilotFormatter(logging.Formatter):
     LEVEL_COLORS = {
@@ -36,11 +38,17 @@ class StockPilotFormatter(logging.Formatter):
 def setup_logging(level: str = "INFO") -> None:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(StockPilotFormatter())
+    # Redact `key=` and token-shaped query parameters from every log record
+    # before any handler sees it (defence-in-depth: upstream library exceptions
+    # like googleapiclient HttpError embed the full request URI, which carries
+    # the developer key as `key=...`).
+    handler.addFilter(SecretRedactionFilter())
 
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
     root.handlers.clear()
     root.addHandler(handler)
+    root.addFilter(SecretRedactionFilter())
 
     # Quiet noisy third-party loggers
     for noisy in ("httpx", "httpcore", "urllib3", "yfinance", "peewee",
