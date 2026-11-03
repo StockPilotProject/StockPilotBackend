@@ -26,7 +26,8 @@ def get_market_data(ticker: str) -> str:
     try:
         info = yf.Ticker(ticker).info
     except Exception as e:
-        return f"{ticker}: market data error: {e}"
+        logger.error("get_market_data failed for %s: %s", ticker, e)
+        return f"{ticker}: market data unavailable"
     price = info.get("currentPrice") or info.get("regularMarketPrice")
     if not price:
         return f"{ticker}: no market data (invalid ticker?)"
@@ -47,7 +48,8 @@ def get_candles(ticker: str, period: str = "3mo") -> str:
     try:
         df = yf.Ticker(ticker).history(period=period, interval="1d")
     except Exception as e:
-        return f"{ticker}: candle error: {e}"
+        logger.error("get_candles failed for %s: %s", ticker, e)
+        return f"{ticker}: candle data unavailable"
     if df is None or df.empty:
         return f"{ticker}: no candle data"
     closes = df["Close"]
@@ -66,7 +68,8 @@ def get_news(ticker: str) -> str:
     try:
         items = yf.Ticker(ticker).news[:5]
     except Exception as e:
-        return f"{ticker}: news error: {e}"
+        logger.error("get_news failed for %s: %s", ticker, e)
+        return f"{ticker}: news unavailable"
     heads = []
     for n in items:
         c = n.get("content", n)
@@ -86,7 +89,8 @@ def get_analyst_ratings(ticker: str) -> str:
         t = yf.Ticker(ticker)
         info = t.info
     except Exception as e:
-        return f"{ticker}: ratings error: {e}"
+        logger.error("get_analyst_ratings failed for %s: %s", ticker, e)
+        return f"{ticker}: analyst ratings unavailable"
 
     lines = [f"{ticker} analyst consensus:"]
     rec = _clean_recommendation_key(info.get("recommendationKey"))
@@ -286,7 +290,8 @@ def get_youtube_transcript(url: str) -> str:
         _, text = get_transcript(url)
         return f"YouTube transcript:\n{text[:8000]}"
     except Exception as e:
-        return f"transcript error: {e}"
+        logger.error("get_youtube_transcript failed for %s: %s", url, e)
+        return "transcript unavailable"
 
 
 @tool
