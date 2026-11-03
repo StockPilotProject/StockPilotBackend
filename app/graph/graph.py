@@ -19,7 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.graph.state import AgentState
-from app.tools.registry import TOOLS, make_analyst_facts_tool
+from app.tools.registry import TOOLS, make_analyst_facts_tool, make_identify_candle_patterns_tool
 from app.tools.options_board import make_options_board_tool
 from app.agents.synthesis import synthesis_node
 from app import config
@@ -50,9 +50,17 @@ Focus stocks for this question: {tickers}. (Full portfolio: {portfolio}.)"""
 
 def build_graph(llm: BaseChatModel):
     def context_agent(state: AgentState) -> dict:
-        # Build user-scoped tool list (analyst_facts needs user_id)
+        # Build user-scoped tool list (analyst_facts and identify_candle_patterns
+        # both need user_id so cross-tenant strategy rows cannot leak into the
+        # requesting user's context bundle).
         user_id = state.get("user_id", "")
-        tools = TOOLS + [make_analyst_facts_tool(user_id)]
+        # Swap the unscoped identify_candle_patterns in TOOLS for the user-scoped
+        # version. Keep every other tool as-is.
+        base_tools = [t for t in TOOLS if getattr(t, "name", None) != "identify_candle_patterns"]
+        tools = base_tools + [
+            make_identify_candle_patterns_tool(user_id),
+            make_analyst_facts_tool(user_id),
+        ]
         trades_user = config.is_trades_user(user_id)
         if trades_user:
             tools = tools + [make_options_board_tool(user_id)]

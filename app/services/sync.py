@@ -21,6 +21,100 @@ logger = logging.getLogger(__name__)
 # as "not ready yet" (retry on the next sync) rather than "never available."
 _TRANSCRIPT_GRACE_PERIOD = timedelta(days=3)
 
+# ------------------------------------------------------------------
+# LLM-output validation for analyst-sourced strategies.
+#
+# The strategy dicts the ingest LLM emits are attacker-influenced (any user
+# can register a YouTube channel and plant transcript text that steers the
+# classifier's JSON output). We therefore validate every field before it
+# reaches the DB:
+#   * Reject names that collide with seeded built-in patterns so a tenant
+#     cannot stand up a competing per-user override of e.g. "Hammer" that
+#     would then be preferred by get_strategies_by_names for their reads.
+#   * Enforce the enum values the DB CHECK constraints already require, so
+#     bad enum values don't just raise and get swallowed by the try/except.
+#   * Cap name/description length to avoid runaway strings being persisted
+#     and later rendered into every evaluate prompt bundle.
+# ------------------------------------------------------------------
+
+# Keep in sync with the seed rows in supabase/migrations/003_strategies.sql.
+_BUILTIN_STRATEGY_NAMES = frozenset({
+    "Doji", "Dragonfly Doji", "Gravestone Doji", "Hammer", "Hanging Man",
+    "Inverted Hammer", "Shooting Star", "Bullish Marubozu", "Bearish Marubozu",
+    "Spinning Top", "Bullish Engulfing", "Bearish Engulfing", "Bullish Harami",
+    "Bearish Harami", "Piercing Pattern", "Dark Cloud Cover", "Tweezer Bottom",
+    "Tweezer Top", "Morning Star", "Evening Star", "Morning Doji Star",
+    "Evening Doji Star", "Three White Soldiers", "Three Black Crows",
+    "Three Inside Up", "Three Inside Down",
+})
+
+_ALLOWED_SIGNAL = {"bullish", "bearish", "neutral"}
+_ALLOWED_PATTERN_TYPE = {"reversal", "continuation", "indecision"}
+_ALLOWED_STANCE = {"consider_buy", "consider_sell", "hold", "watch"}
+_ALLOWED_RELIABILITY = {"low", "medium", "high"}
+
+_MAX_NAME_LEN = 120
+_MAX_DESCRIPTION_LEN = 2000
+
+
+def _sanitize_strategy(strategy: dict) -> dict | None:
+    """Return a cleaned strategy dict safe to persist, or None to reject it.
+
+    Rejection reasons are logged at warning level so operators can see when
+    an analyst's video emitted something out of policy; the sync does not
+    fail the whole video for one bad strategy.
+    """
+    if not isinstance(strategy, dict):
+        logger.warning("sync | strategy rejected: not a dict (%r)", type(strategy))
+        return None
+
+    name = strategy.get("name")
+    if not isinstance(name, str):
+        logger.warning("sync | strategy rejected: non-string name")
+        return None
+    name = name.strip()
+    if not name or len(name) > _MAX_NAME_LEN:
+        logger.warning("sync | strategy rejected: empty or oversized name (len=%d)", len(name))
+        return None
+    if name in _BUILTIN_STRATEGY_NAMES:
+        # Core defence against the cross-tenant poisoning path: an analyst
+        # strategy must never shadow a seeded built-in pattern name.
+        logger.warning("sync | strategy rejected: name %r collides with built-in pattern", name)
+        return None
+
+    description = strategy.get("description")
+    if description is None:
+        description = ""
+    if not isinstance(description, str):
+        logger.warning("sync | strategy rejected: non-string description for %r", name)
+        return None
+    description = description.strip()[:_MAX_DESCRIPTION_LEN]
+
+    def _enum(field: str, allowed: set, default: str) -> str | None:
+        v = strategy.get(field, default)
+        if not isinstance(v, str) or v not in allowed:
+            logger.warning(
+                "sync | strategy rejected: invalid %s=%r for %r", field, v, name
+            )
+            return None
+        return v
+
+    signal = _enum("signal", _ALLOWED_SIGNAL, "neutral")
+    pattern_type = _enum("pattern_type", _ALLOWED_PATTERN_TYPE, "reversal")
+    stance_hint = _enum("stance_hint", _ALLOWED_STANCE, "watch")
+    reliability = _enum("reliability", _ALLOWED_RELIABILITY, "medium")
+    if None in (signal, pattern_type, stance_hint, reliability):
+        return None
+
+    return {
+        "name": name,
+        "description": description,
+        "signal": signal,
+        "pattern_type": pattern_type,
+        "stance_hint": stance_hint,
+        "reliability": reliability,
+    }
+
 
 @dataclass
 class SyncResult:
@@ -98,8 +192,11 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
         result.facts_saved += facts_count
 
         for strategy in classified.get("strategies", []):
+            clean = _sanitize_strategy(strategy)
+            if clean is None:
+                continue
             try:
-                store.save_analyst_strategy(user_id, analyst["id"], strategy, video)
+                store.save_analyst_strategy(user_id, analyst["id"], clean, video)
                 result.strategies_saved += 1
             except Exception as e:
                 logger.warning("sync | strategy save failed: %s", e)

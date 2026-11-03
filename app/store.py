@@ -222,7 +222,14 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
+    """Upsert an analyst-sourced strategy into the per-tenant strategies namespace.
+
+    The conflict target is (user_id, name) so one tenant's LLM-derived strategy
+    cannot overwrite another tenant's row or a seeded built-in row (built-ins
+    have user_id IS NULL and are protected by a separate partial unique index
+    added in migration 009). Callers that have not validated the strategy dict
+    through app.services.sync should not call this function directly.
+    """
     service_client().table("strategies").upsert({
         "name": strategy["name"],
         "category": "single",  # analyst strategies default to single; can be overridden
@@ -236,7 +243,7 @@ def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: 
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -309,14 +316,39 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
     return res.data or []
 
 
-def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+def get_strategies_by_names(names: list[str], user_id: str | None = None) -> list[dict]:
+    """Fetch strategy rows for the given pattern names, scoped to one tenant.
+
+    Returns built-in rows (user_id IS NULL) plus, when user_id is given, that
+    user's own analyst-sourced rows. Other tenants' rows are never returned,
+    so a poisoned analyst-sourced row cannot leak into another user's
+    candle-pattern context. If a built-in and a user row share the same name,
+    the user's row takes precedence (per-tenant override).
+    """
     if not names:
         return []
-    res = service_client().table("strategies").select(
-        "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
-    return res.data or []
+    sb = service_client()
+    q = sb.table("strategies").select(
+        "name, signal, pattern_type, interpretation, stance_hint, reliability, user_id"
+    ).in_("name", names)
+    if user_id:
+        q = q.or_(f"user_id.is.null,user_id.eq.{user_id}")
+    else:
+        q = q.is_("user_id", "null")
+    rows = q.execute().data or []
+    # Prefer the requesting user's row over the built-in when both exist.
+    merged: dict[str, dict] = {}
+    for r in rows:
+        name = r.get("name")
+        if not name:
+            continue
+        existing = merged.get(name)
+        if existing is None or (existing.get("user_id") is None and r.get("user_id") is not None):
+            merged[name] = r
+    # Drop the internal user_id field from the returned shape (callers never read it).
+    for r in merged.values():
+        r.pop("user_id", None)
+    return list(merged.values())
 
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
