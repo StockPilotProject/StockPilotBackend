@@ -101,6 +101,11 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
             try:
                 store.save_analyst_strategy(user_id, analyst["id"], strategy, video)
                 result.strategies_saved += 1
+            except store.InvalidAnalystStrategy as e:
+                # Validation rejected this LLM-extracted strategy (e.g. a reserved
+                # built-in pattern name, or an enum violation). Skip it quietly —
+                # these are expected to occur on adversarial transcripts.
+                logger.info("sync | strategy rejected: %s", e)
             except Exception as e:
                 logger.warning("sync | strategy save failed: %s", e)
 

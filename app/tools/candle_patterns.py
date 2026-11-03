@@ -109,7 +109,12 @@ def identify_patterns(llm: BaseChatModel, ticker: str, period: str = "3mo") -> s
     if not patterns:
         return f"{ticker} candle patterns ({period}): no clear patterns detected. Trend: {trend}."
 
-    # Fetch interpretations from the strategies table for matched pattern names
+    # Fetch interpretations from the strategies table for matched pattern names.
+    # IMPORTANT: get_strategies_by_names() returns ONLY built-in seeded rows
+    # (analyst_id IS NULL) when no user_id is supplied — this is intentional:
+    # the pattern detector only emits names from _KNOWN_PATTERNS, which are the
+    # 26 built-in seeds. Analyst-sourced strategies (user-attributed) are tenant
+    # data and must not leak into another tenant's analysis context from here.
     names = [p["name"] for p in patterns]
     strategy_rows = store.get_strategies_by_names(names)
     interp_map = {row["name"]: row for row in strategy_rows}
