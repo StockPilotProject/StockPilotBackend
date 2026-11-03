@@ -7,6 +7,36 @@ from datetime import datetime, timedelta, timezone
 from app.supa import service_client
 
 
+# ---------------- Strategy ingestion allowlists ----------------
+# Seeded built-in candlestick-pattern names in public.strategies
+# (see supabase/migrations/003_strategies.sql). Analyst-ingested strategies
+# must NOT reuse these names — the write path keys per-tenant uniqueness
+# on (user_id, analyst_id, name), but a built-in name collision would also
+# shadow the shared interpretation served by get_strategies_by_names, and
+# the DB immutability trigger (009_strategies_tenant_isolation.sql) rejects
+# any update to a built-in row. We reject the name at the app layer so the
+# caller gets a clear error instead of a database CHECK/trigger failure.
+_BUILTIN_STRATEGY_NAMES = frozenset({
+    "Doji", "Dragonfly Doji", "Gravestone Doji", "Hammer", "Hanging Man",
+    "Inverted Hammer", "Shooting Star", "Bullish Marubozu", "Bearish Marubozu",
+    "Spinning Top", "Bullish Engulfing", "Bearish Engulfing", "Bullish Harami",
+    "Bearish Harami", "Piercing Pattern", "Dark Cloud Cover", "Tweezer Bottom",
+    "Tweezer Top", "Morning Star", "Evening Star", "Morning Doji Star",
+    "Evening Doji Star", "Three White Soldiers", "Three Black Crows",
+    "Three Inside Up", "Three Inside Down",
+})
+
+# Enum allowlists mirror the CHECK constraints in 003_strategies.sql.
+_STRATEGY_SIGNALS = frozenset({"bullish", "bearish", "neutral"})
+_STRATEGY_PATTERN_TYPES = frozenset({"reversal", "continuation", "indecision"})
+_STRATEGY_STANCE_HINTS = frozenset({"consider_buy", "consider_sell", "hold", "watch"})
+_STRATEGY_RELIABILITIES = frozenset({"low", "medium", "high"})
+_STRATEGY_CATEGORIES = frozenset({"single", "double", "triple"})
+
+_MAX_STRATEGY_NAME_LEN = 120
+_MAX_STRATEGY_TEXT_LEN = 2000
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -222,21 +252,66 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
+    """Upsert an analyst-sourced strategy into the strategies table.
+
+    Enforces tenant isolation and prevents the LLM-extracted content from
+    poisoning shared knowledge:
+
+    * The caller-supplied `name` is rejected if it collides with a seeded
+      built-in candlestick-pattern name (see _BUILTIN_STRATEGY_NAMES). Those
+      rows are shared read-only knowledge served to every tenant by
+      `get_strategies_by_names`, and the DB trigger from migration 009
+      forbids any UPDATE/DELETE on them anyway — we reject at the app layer
+      so sync's try/except surfaces a clear reason.
+    * Enum columns (signal, pattern_type, stance_hint, reliability) are
+      validated against the same allowlist the DB CHECK constraints enforce,
+      so an unknown value from the ingest LLM is dropped before the row
+      reaches Postgres (also keeps bulk ingest from failing mid-batch on a
+      single bad field).
+    * The conflict target is `(user_id, analyst_id, name)` — matching the
+      per-tenant partial unique index in migration 009 — so one tenant's
+      upsert can never clobber another tenant's row or a built-in row.
+    """
+    name = strategy.get("name")
+    if not isinstance(name, str):
+        raise ValueError("strategy.name must be a non-empty string")
+    name = name.strip()
+    if not name or len(name) > _MAX_STRATEGY_NAME_LEN:
+        raise ValueError("strategy.name must be between 1 and %d chars" % _MAX_STRATEGY_NAME_LEN)
+    if name in _BUILTIN_STRATEGY_NAMES:
+        raise ValueError(
+            f"strategy name {name!r} collides with a built-in candlestick pattern; "
+            "analyst-ingested strategies must use a distinct name"
+        )
+
+    def _enum(field: str, allowed: frozenset, default: str) -> str:
+        value = strategy.get(field, default)
+        if not isinstance(value, str) or value not in allowed:
+            return default
+        return value
+
+    def _text(field: str) -> str:
+        value = strategy.get(field, "")
+        if not isinstance(value, str):
+            return ""
+        return value[:_MAX_STRATEGY_TEXT_LEN]
+
+    description = _text("description")
+
     service_client().table("strategies").upsert({
-        "name": strategy["name"],
+        "name": name,
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
-        "signal": strategy.get("signal", "neutral"),
-        "pattern_type": strategy.get("pattern_type", "reversal"),
-        "description": strategy.get("description", ""),
-        "interpretation": strategy.get("description", ""),
-        "stance_hint": strategy.get("stance_hint", "watch"),
-        "reliability": strategy.get("reliability", "medium"),
+        "signal": _enum("signal", _STRATEGY_SIGNALS, "neutral"),
+        "pattern_type": _enum("pattern_type", _STRATEGY_PATTERN_TYPES, "reversal"),
+        "description": description,
+        "interpretation": description,
+        "stance_hint": _enum("stance_hint", _STRATEGY_STANCE_HINTS, "watch"),
+        "reliability": _enum("reliability", _STRATEGY_RELIABILITIES, "medium"),
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,analyst_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -310,12 +385,20 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
 
 
 def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+    """Fetch built-in strategy rows for the given pattern names.
+
+    This function serves shared, read-only candlestick-pattern knowledge
+    that gets rendered into every user's agent context by
+    app/tools/candle_patterns.py. It MUST return only built-in rows
+    (analyst_id IS NULL) so one tenant's analyst-ingested strategy content
+    can never be served to another tenant — cross-tenant content leakage
+    was the read half of the vulnerability fixed in migration 009.
+    """
     if not names:
         return []
     res = service_client().table("strategies").select(
         "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
+    ).in_("name", names).is_("analyst_id", "null").execute()
     return res.data or []
 
 
