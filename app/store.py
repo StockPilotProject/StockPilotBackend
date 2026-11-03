@@ -3,12 +3,89 @@ All Supabase data operations, scoped to a verified user_id.
 Uses the service-role client (bypasses RLS) — callers MUST pass a user_id
 that came from a verified token (see app/auth.py).
 """
+import logging
+import re
 from datetime import datetime, timedelta, timezone
 from app.supa import service_client
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# ---------------- Shared strategy library — validation + reserved names ----------------
+# These names are the built-in (analyst_id IS NULL) seeded rows in public.strategies
+# (see supabase/migrations/003_strategies.sql). An analyst-sourced strategy MUST NOT
+# collide with any of these names or it would overwrite shared, read-only knowledge
+# consumed by every tenant. Keep in sync with _KNOWN_PATTERNS in app/tools/candle_patterns.py.
+_RESERVED_STRATEGY_NAMES = frozenset({
+    "Doji", "Dragonfly Doji", "Gravestone Doji", "Hammer", "Hanging Man",
+    "Inverted Hammer", "Shooting Star", "Bullish Marubozu", "Bearish Marubozu",
+    "Spinning Top", "Bullish Engulfing", "Bearish Engulfing", "Bullish Harami",
+    "Bearish Harami", "Piercing Pattern", "Dark Cloud Cover", "Tweezer Bottom",
+    "Tweezer Top", "Morning Star", "Evening Star", "Morning Doji Star",
+    "Evening Doji Star", "Three White Soldiers", "Three Black Crows",
+    "Three Inside Up", "Three Inside Down",
+})
+
+_STRATEGY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.,'/()\-]{1,79}$")
+_SIGNAL_ENUM = {"bullish", "bearish", "neutral"}
+_PATTERN_TYPE_ENUM = {"reversal", "continuation", "indecision"}
+_STANCE_ENUM = {"consider_buy", "consider_sell", "hold", "watch"}
+_RELIABILITY_ENUM = {"low", "medium", "high"}
+
+
+class InvalidAnalystStrategy(ValueError):
+    """Raised when an LLM-extracted analyst strategy fails validation and must
+    not be persisted to the shared `strategies` table."""
+
+
+def _validate_analyst_strategy(strategy: dict) -> dict:
+    """Validate an LLM-extracted analyst strategy before persisting.
+
+    Rejects: names colliding with built-in seeded patterns (which would overwrite
+    shared knowledge), name length/charset violations, and enum values outside the
+    DB check constraints. Returns a cleaned dict ready to upsert.
+    """
+    name = (strategy.get("name") or "").strip()
+    if not name or not _STRATEGY_NAME_RE.match(name):
+        raise InvalidAnalystStrategy(f"invalid strategy name: {name!r}")
+    if name in _RESERVED_STRATEGY_NAMES:
+        # Would overwrite a built-in seeded pattern consumed by every tenant.
+        raise InvalidAnalystStrategy(
+            f"strategy name {name!r} collides with a built-in pattern; refusing"
+        )
+
+    signal = (strategy.get("signal") or "neutral").strip().lower()
+    if signal not in _SIGNAL_ENUM:
+        raise InvalidAnalystStrategy(f"invalid signal: {signal!r}")
+
+    pattern_type = (strategy.get("pattern_type") or "reversal").strip().lower()
+    if pattern_type not in _PATTERN_TYPE_ENUM:
+        raise InvalidAnalystStrategy(f"invalid pattern_type: {pattern_type!r}")
+
+    stance = (strategy.get("stance_hint") or "watch").strip().lower()
+    if stance not in _STANCE_ENUM:
+        raise InvalidAnalystStrategy(f"invalid stance_hint: {stance!r}")
+
+    reliability = (strategy.get("reliability") or "medium").strip().lower()
+    if reliability not in _RELIABILITY_ENUM:
+        raise InvalidAnalystStrategy(f"invalid reliability: {reliability!r}")
+
+    description = (strategy.get("description") or "")
+    if len(description) > 4000:
+        description = description[:4000]
+
+    return {
+        "name": name,
+        "signal": signal,
+        "pattern_type": pattern_type,
+        "stance_hint": stance,
+        "reliability": reliability,
+        "description": description,
+    }
 
 
 # ---------------- Broker snapshots ----------------
@@ -222,21 +299,34 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
+    """Upsert an analyst-sourced strategy into the strategies table.
+
+    Tenant-isolated: conflicts are resolved on (user_id, analyst_id, name) so that
+    one tenant's ingestion can never overwrite another tenant's row or a built-in
+    seeded pattern (analyst_id IS NULL). The LLM-extracted fields are validated
+    first — reserved pattern names and malformed/enum-violating values are
+    rejected via InvalidAnalystStrategy and never reach the database.
+    """
+    if not user_id or not analyst_id:
+        # Defense-in-depth: never write an analyst-sourced row that could be mistaken
+        # for a built-in seed (analyst_id IS NULL) or an unattributed global row.
+        raise InvalidAnalystStrategy("user_id and analyst_id are required")
+
+    clean = _validate_analyst_strategy(strategy)
     service_client().table("strategies").upsert({
-        "name": strategy["name"],
+        "name": clean["name"],
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
-        "signal": strategy.get("signal", "neutral"),
-        "pattern_type": strategy.get("pattern_type", "reversal"),
-        "description": strategy.get("description", ""),
-        "interpretation": strategy.get("description", ""),
-        "stance_hint": strategy.get("stance_hint", "watch"),
-        "reliability": strategy.get("reliability", "medium"),
+        "signal": clean["signal"],
+        "pattern_type": clean["pattern_type"],
+        "description": clean["description"],
+        "interpretation": clean["description"],
+        "stance_hint": clean["stance_hint"],
+        "reliability": clean["reliability"],
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,analyst_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -309,14 +399,32 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
     return res.data or []
 
 
-def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+def get_strategies_by_names(names: list[str], user_id: str | None = None) -> list[dict]:
+    """Fetch strategy rows for the given pattern names.
+
+    Returns only tenant-safe rows: built-in seeded patterns (analyst_id IS NULL)
+    plus, when ``user_id`` is provided, that user's own analyst-sourced strategies.
+    One tenant's analyst-sourced rows are never returned to another tenant — this
+    is the read-side companion to the tenant-scoped upsert in
+    save_analyst_strategy(). Callers that have no user context (e.g. the shared
+    candlestick-pattern detector tool) should omit ``user_id`` to get only the
+    read-only built-in seeds.
+    """
     if not names:
         return []
-    res = service_client().table("strategies").select(
+    sb = service_client()
+    builtin = sb.table("strategies").select(
         "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
-    return res.data or []
+    ).in_("name", names).is_("analyst_id", "null").execute()
+    rows = list(builtin.data or [])
+    if user_id:
+        own = sb.table("strategies").select(
+            "name, signal, pattern_type, interpretation, stance_hint, reliability"
+        ).in_("name", names).eq("user_id", user_id).not_.is_(
+            "analyst_id", "null"
+        ).execute()
+        rows.extend(own.data or [])
+    return rows
 
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
