@@ -221,22 +221,58 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
     return len(unique_rows)
 
 
+# Enum domains for analyst-sourced strategy fields. The upstream ingest LLM is
+# instructed to emit values from these sets, but the model output is
+# untrusted (the transcript is attacker-controllable), so we validate before
+# touching the database. See app/services/sync.py for the call site.
+_STRATEGY_SIGNALS = frozenset({"bullish", "bearish", "neutral"})
+_STRATEGY_PATTERN_TYPES = frozenset({"reversal", "continuation", "indecision"})
+_STRATEGY_STANCE_HINTS = frozenset({"consider_buy", "consider_sell", "hold", "watch"})
+_STRATEGY_RELIABILITY = frozenset({"low", "medium", "high"})
+
+
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
-    service_client().table("strategies").upsert({
-        "name": strategy["name"],
+    """Upsert an analyst-sourced strategy into the per-tenant analyst_strategies table.
+
+    Writes to public.analyst_strategies (not public.strategies) and resolves
+    conflicts on (user_id, analyst_id, name) so one tenant's ingested video
+    cannot overwrite another tenant's row or any of the seeded built-in
+    pattern rows in public.strategies. Enum-valued fields coming out of the
+    ingest LLM are coerced back to their default when the model produces an
+    out-of-domain value — the CHECK constraints on the table would otherwise
+    reject the row entirely.
+    """
+    name = (strategy.get("name") or "").strip()
+    if not name:
+        raise ValueError("strategy name is required")
+
+    signal = strategy.get("signal", "neutral")
+    if signal not in _STRATEGY_SIGNALS:
+        signal = "neutral"
+    pattern_type = strategy.get("pattern_type", "reversal")
+    if pattern_type not in _STRATEGY_PATTERN_TYPES:
+        pattern_type = "reversal"
+    stance_hint = strategy.get("stance_hint", "watch")
+    if stance_hint not in _STRATEGY_STANCE_HINTS:
+        stance_hint = "watch"
+    reliability = strategy.get("reliability", "medium")
+    if reliability not in _STRATEGY_RELIABILITY:
+        reliability = "medium"
+
+    service_client().table("analyst_strategies").upsert({
+        "user_id": user_id,
+        "analyst_id": analyst_id,
+        "name": name,
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
-        "signal": strategy.get("signal", "neutral"),
-        "pattern_type": strategy.get("pattern_type", "reversal"),
+        "signal": signal,
+        "pattern_type": pattern_type,
         "description": strategy.get("description", ""),
         "interpretation": strategy.get("description", ""),
-        "stance_hint": strategy.get("stance_hint", "watch"),
-        "reliability": strategy.get("reliability", "medium"),
-        "analyst_id": analyst_id,
+        "stance_hint": stance_hint,
+        "reliability": reliability,
         "source_url": video["video_url"],
-        "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,analyst_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -249,17 +285,22 @@ def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> 
 
 
 def get_analyst_strategies(user_id: str, limit: int = 20, analyst_handle: str | None = None) -> list[dict]:
-    """Fetch strategies ingested from this user's followed analysts (non-built-in rows).
+    """Fetch strategies ingested from this user's followed analysts.
+
+    Reads from public.analyst_strategies (per-tenant table). The query is
+    always scoped by user_id so one tenant can never see another tenant's
+    ingested analyst strategies, and never surfaces built-in strategies
+    (those live in public.strategies).
 
     When analyst_handle is given, filters at the DB level (via the joined
     analyst_sources table) instead of fetching the global-limit page and
     filtering client-side — otherwise a specific analyst's older strategies
     can fall outside the default `limit` before the filter is even applied.
     """
-    q = service_client().table("strategies").select(
+    q = service_client().table("analyst_strategies").select(
         "name, description, signal, stance_hint, source_url, "
         "analyst_sources!inner(handle)"
-    ).eq("user_id", user_id).not_.is_("analyst_id", "null")
+    ).eq("user_id", user_id)
     if analyst_handle:
         q = q.eq("analyst_sources.handle", analyst_handle)
     res = q.order("created_at", desc=True).limit(limit).execute()
@@ -310,12 +351,18 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
 
 
 def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+    """Fetch strategy rows for the given pattern names (built-in library only).
+
+    Restricted to rows where analyst_id is null — i.e. the seeded built-in
+    patterns — so user-ingested analyst content can never be served to
+    another tenant through this cross-tenant read path (used by the
+    candle-pattern tool for every evaluate request).
+    """
     if not names:
         return []
     res = service_client().table("strategies").select(
         "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
+    ).in_("name", names).is_("analyst_id", "null").execute()
     return res.data or []
 
 

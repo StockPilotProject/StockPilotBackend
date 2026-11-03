@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
 from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_video
+from app.tools.candle_patterns import KNOWN_PATTERNS as _BUILTIN_STRATEGY_NAMES
 from app.tools.youtube import TranscriptBlocked
 from app import store
 
@@ -99,6 +100,23 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
         for strategy in classified.get("strategies", []):
             try:
+                # The strategy dict comes from an LLM reading an
+                # attacker-controllable video transcript. Reject names that
+                # collide with a seeded built-in pattern (`Hammer`, `Doji`,
+                # ...) so analyst-sourced content can never be mistaken for
+                # built-in knowledge, and skip entries that don't have a
+                # usable name at all.
+                name = (strategy.get("name") or "").strip()
+                if not name:
+                    logger.warning("sync | %s: strategy with empty name skipped", analyst["handle"])
+                    continue
+                if name in _BUILTIN_STRATEGY_NAMES:
+                    logger.warning(
+                        "sync | %s: strategy name %r collides with a built-in pattern, skipped",
+                        analyst["handle"], name,
+                    )
+                    continue
+                strategy = {**strategy, "name": name}
                 store.save_analyst_strategy(user_id, analyst["id"], strategy, video)
                 result.strategies_saved += 1
             except Exception as e:

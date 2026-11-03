@@ -51,7 +51,11 @@ Three White Soldiers, Three Black Crows, Three Inside Up, Three Inside Down
 Only name patterns you are confident about. Return an empty patterns array if none are clear.
 Focus on the most recent and most significant patterns — maximum 5."""
 
-_KNOWN_PATTERNS = {
+# Public: the authoritative set of built-in pattern names seeded into
+# public.strategies (003_strategies.sql). Reused by the analyst-sync service
+# as a reserved-name list so LLM-produced strategies cannot be given a name
+# that collides with a shared built-in row.
+KNOWN_PATTERNS = frozenset({
     "Doji", "Dragonfly Doji", "Gravestone Doji", "Hammer", "Hanging Man",
     "Inverted Hammer", "Shooting Star", "Bullish Marubozu", "Bearish Marubozu",
     "Spinning Top", "Bullish Engulfing", "Bearish Engulfing", "Bullish Harami",
@@ -59,7 +63,9 @@ _KNOWN_PATTERNS = {
     "Tweezer Top", "Morning Star", "Evening Star", "Morning Doji Star",
     "Evening Doji Star", "Three White Soldiers", "Three Black Crows",
     "Three Inside Up", "Three Inside Down",
-}
+})
+# Backwards-compatible private alias kept to minimise churn in this file.
+_KNOWN_PATTERNS = KNOWN_PATTERNS
 
 
 def _ohlc_table(ticker: str, period: str = "3mo") -> str:
