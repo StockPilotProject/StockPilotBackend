@@ -43,11 +43,24 @@ app.include_router(sessions_router, prefix="/api")
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     import logging
+    import re
+    import uuid
     logger = logging.getLogger("app.main")
-    logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    # Scrub `key=<secret>` query params (e.g. the server-side YouTube Data API
+    # developer key embedded in googleapiclient.errors.HttpError messages)
+    # before writing anything to the server log.
+    scrubbed = re.sub(r"([?&])key=[^&\s\"'>]+", r"\1key=REDACTED", str(exc))
+    error_id = uuid.uuid4().hex[:12]
+    logger.exception(
+        "Unhandled error on %s %s [error_id=%s]: %s",
+        request.method, request.url.path, error_id, scrubbed,
+    )
+    # Never return raw upstream exception text to the client — it may embed
+    # internal URLs or credentials. Return a stable generic message plus an
+    # error id so operators can correlate the response with the log line.
     return JSONResponse(
         status_code=500,
-        content={"error": str(exc)},
+        content={"error": "Internal server error", "error_id": error_id},
     )
 
 
