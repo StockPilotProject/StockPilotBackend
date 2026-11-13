@@ -94,8 +94,16 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
         classified = classify_transcript(LLM, transcript, video_title=video.get("title", ""))
 
-        facts_count = store.save_facts(user_id, analyst["id"], classified["facts"], video)
-        result.facts_saved += facts_count
+        # Guard save_facts the same way the strategy loop below is guarded:
+        # a bad item (e.g. a DB CHECK violation on claim_type) must not abort
+        # the whole sync run, otherwise mark_video_ingested() is skipped and
+        # the same video is re-fetched + re-classified on every later sync.
+        try:
+            facts_count = store.save_facts(user_id, analyst["id"], classified["facts"], video)
+            result.facts_saved += facts_count
+        except Exception as e:
+            logger.warning("sync | fact save failed for %s: %s", video.get("video_id"), e)
+            result.errors.append(f"fact save failed for {video.get('video_id')}: {e}")
 
         for strategy in classified.get("strategies", []):
             try:

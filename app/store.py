@@ -4,7 +4,20 @@ Uses the service-role client (bypasses RLS) — callers MUST pass a user_id
 that came from a verified token (see app/auth.py).
 """
 from datetime import datetime, timedelta, timezone
+import re
 from app.supa import service_client
+
+
+# Defence-in-depth caps that mirror app.agents.ingest_agent's pydantic schema.
+# save_facts is the last place before the DB CHECK constraint on
+# fact_ledger.claim_type (supabase/migrations/004_fact_ledger.sql); dropping
+# non-conforming rows here keeps one bad LLM output from aborting the whole
+# batch upsert (which would in turn abort the sync run and re-process the
+# same video forever).
+_FACT_TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+_FACT_CLAIM_TYPES = {"bullish", "bearish", "neutral"}
+_FACT_MAX_CLAIM_LEN = 1000
+_FACT_MAX_ROWS = 50
 
 
 def _now() -> str:
@@ -186,24 +199,42 @@ def mark_video_ingested(analyst_id: str, video: dict) -> None:
 
 
 def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) -> int:
-    """Insert fact_ledger rows. Returns count inserted."""
+    """Insert fact_ledger rows. Returns count inserted.
+
+    Each row is validated against the fact_ledger CHECK/length expectations
+    (ticker regex, claim_type enum, claim length cap, per-video row cap)
+    before it is included in the upsert. Non-conforming rows are dropped
+    silently - a single bad LLM output must not raise and abort the sync
+    run, otherwise mark_video_ingested() in services/sync.py is never
+    reached and the video is re-fetched + re-classified indefinitely.
+    """
     if not facts:
         return 0
     rows = []
     for f in facts:
-        ticker = (f.get("ticker") or "").upper().strip()
-        if not ticker or not f.get("claim"):
+        if not isinstance(f, dict):
             continue
+        ticker = (f.get("ticker") or "").upper().strip()
+        if not _FACT_TICKER_RE.match(ticker):
+            continue
+        claim = (f.get("claim") or "").strip()
+        if not claim or len(claim) > _FACT_MAX_CLAIM_LEN:
+            continue
+        claim_type = (f.get("claim_type") or "neutral").strip().lower()
+        if claim_type not in _FACT_CLAIM_TYPES:
+            claim_type = "neutral"
         rows.append({
             "user_id": user_id,
             "analyst_id": analyst_id,
             "ticker": ticker,
-            "claim": f["claim"],
-            "claim_type": f.get("claim_type", "neutral"),
+            "claim": claim,
+            "claim_type": claim_type,
             "source_url": video["video_url"],
             "video_title": video.get("title", ""),
             "published_at": video["published_at"].isoformat() if video.get("published_at") else None,
         })
+        if len(rows) >= _FACT_MAX_ROWS:
+            break
     if not rows:
         return 0
     # Deduplicate within this batch — LLM can extract the same fact twice.
