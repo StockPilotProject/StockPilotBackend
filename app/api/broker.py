@@ -59,10 +59,33 @@ def sync(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
 
 @router.post("/broker/disconnect")
 def disconnect(req: ConnectRequest, user_id: str = Depends(get_current_user_id)):
+    # Upstream revocation first (best-effort) so the Robinhood-side grant is
+    # invalidated before we drop the only pointer we have to it. If this fails
+    # we still proceed with the local delete -- the app-side kill switch is
+    # authoritative per docs/trades-execution-design.md §6b -- but we report
+    # the revoke outcome back to the caller so the UI can distinguish
+    # "disconnected AND revoked at broker" from "local only".
+    revoked = False
+    if req.broker == "robinhood":
+        cred = store.get_broker_credential(user_id, req.broker)
+        if cred:
+            try:
+                refresh_token = broker_crypto.decrypt(cred["encrypted_refresh_token"])
+                revoked = robinhood.revoke_refresh_token(refresh_token)
+            except Exception as e:
+                # Decrypt failures and anything else must not block the local
+                # delete -- logged and swallowed, revoked stays False.
+                logger.warning(
+                    "Broker disconnect | upstream revoke failed user=%s broker=%s err=%s",
+                    user_id, req.broker, e,
+                )
     store.delete_broker(user_id, req.broker)
     store.delete_broker_credential(user_id, req.broker)
-    logger.info("Broker disconnect | user=%s broker=%s", user_id, req.broker)
-    return {"broker": req.broker, "disconnected": True}
+    logger.info(
+        "Broker disconnect | user=%s broker=%s upstream_revoked=%s",
+        user_id, req.broker, revoked,
+    )
+    return {"broker": req.broker, "disconnected": True, "upstream_revoked": revoked}
 
 
 # ---------------- Robinhood OAuth flow (ephemeral token) ----------------
