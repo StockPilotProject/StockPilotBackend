@@ -44,7 +44,15 @@ REDIRECT_URI = os.getenv(
 # --- In-memory state (dev). Production: move client_id to config and pending
 # state to a short-lived table so it survives restarts / multiple processes. ---
 _client_id: str | None = None
-_pending: dict[str, dict] = {}  # state -> {user_id, code_verifier, created}
+# state -> {user_id, code_verifier, created, txn_id_hash}
+# `txn_id_hash` is the sha256 of a high-entropy per-flow transaction id that is
+# ALSO sent to the browser as a HttpOnly/Secure/SameSite=Lax cookie by the
+# /broker/robinhood/connect endpoint. The OAuth callback MUST present the raw
+# transaction id (via that cookie) to consume this entry. This binds the OAuth
+# transaction to the browser that started it and prevents an attacker who
+# obtained a `state` value from having a victim's authorization `code` written
+# under the attacker's user_id (CSRF-class forced OAuth account linking).
+_pending: dict[str, dict] = {}
 _PENDING_TTL = 600  # seconds
 
 
@@ -87,12 +95,30 @@ def _purge_expired() -> None:
 
 
 # ---------------- Authorization URL ----------------
-def build_authorization_url(user_id: str) -> str:
+def build_authorization_url(user_id: str) -> tuple[str, str]:
+    """
+    Create a new PKCE/OAuth authorization URL for `user_id` and return
+    `(authorization_url, txn_id)`.
+
+    `txn_id` is a high-entropy, server-generated transaction id that the
+    caller MUST set in a HttpOnly/Secure/SameSite=Lax cookie on the browser
+    that will complete the flow. Only the sha256 of `txn_id` is kept in
+    `_pending`, so disclosure of the pending map (logs, memory dump) does
+    not reveal a usable cookie value. The OAuth callback must present the
+    raw `txn_id` back via that cookie or the pending entry is refused.
+    """
     _purge_expired()
     client_id = _get_client_id()
     verifier, challenge = _make_pkce()
     state = secrets.token_urlsafe(24)
-    _pending[state] = {"user_id": user_id, "code_verifier": verifier, "created": time.time()}
+    txn_id = secrets.token_urlsafe(32)
+    txn_id_hash = hashlib.sha256(txn_id.encode()).hexdigest()
+    _pending[state] = {
+        "user_id": user_id,
+        "code_verifier": verifier,
+        "created": time.time(),
+        "txn_id_hash": txn_id_hash,
+    }
 
     from urllib.parse import urlencode
     params = {
@@ -104,13 +130,35 @@ def build_authorization_url(user_id: str) -> str:
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    return f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+    return f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}", txn_id
 
 
-def consume_state(state: str) -> dict | None:
-    """Pop and return the pending entry for a state (one-time use)."""
+def consume_state(state: str, txn_id: str | None = None) -> dict | None:
+    """
+    Pop and return the pending entry for a state (one-time use).
+
+    Requires `txn_id` to match the transaction id issued by
+    `build_authorization_url` (the raw value that the browser carries in the
+    `rh_oauth_txn` HttpOnly cookie). If the txn_id is missing or does not
+    match, the entry is still removed (preventing a second attempt against
+    the same state) and None is returned. This binds consumption of the
+    OAuth exchange to the exact browser that started it.
+    """
     _purge_expired()
-    return _pending.pop(state, None)
+    if not state:
+        return None
+    entry = _pending.pop(state, None)
+    if entry is None:
+        return None
+    expected_hash = entry.get("txn_id_hash")
+    if not expected_hash or not txn_id:
+        logger.warning("Robinhood callback refused: missing transaction id")
+        return None
+    actual_hash = hashlib.sha256(txn_id.encode()).hexdigest()
+    if not secrets.compare_digest(expected_hash, actual_hash):
+        logger.warning("Robinhood callback refused: transaction id mismatch")
+        return None
+    return entry
 
 
 # ---------------- Token exchange ----------------

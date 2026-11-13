@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Cookie, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
@@ -14,6 +14,12 @@ router = APIRouter()
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 ROBINHOOD_MOCK = os.getenv("ROBINHOOD_MOCK", "false").lower() == "true"
+
+# Name of the HttpOnly cookie that binds the OAuth transaction to the browser
+# that started the flow. See app/brokers/robinhood.py:build_authorization_url.
+_RH_TXN_COOKIE = "rh_oauth_txn"
+# Secure cookies require HTTPS; disable in local dev where the backend is on http.
+_COOKIES_SECURE = os.getenv("COOKIES_SECURE", "true").lower() != "false"
 
 
 class ConnectRequest(BaseModel):
@@ -67,10 +73,17 @@ def disconnect(req: ConnectRequest, user_id: str = Depends(get_current_user_id))
 
 # ---------------- Robinhood OAuth flow (ephemeral token) ----------------
 @router.post("/broker/robinhood/connect")
-def robinhood_connect(user_id: str = Depends(get_current_user_id)):
+def robinhood_connect(response: Response, user_id: str = Depends(get_current_user_id)):
     """
     Begin the Robinhood OAuth flow. Returns an authorization URL the frontend
     redirects the user to. Also used for 'refresh' (re-auth each time).
+
+    Sets a HttpOnly/Secure/SameSite=Lax cookie carrying a high-entropy
+    transaction id that binds the eventual OAuth callback to THIS browser.
+    The callback refuses to consume the pending `state` unless the browser
+    presents a matching cookie, which prevents an attacker who learned a
+    `state` value from having a victim's authorization `code` written under
+    the attacker's user_id.
 
     In dev (ROBINHOOD_MOCK=true) this short-circuits OAuth: it syncs seeded
     holdings directly and returns them, so no redirect is needed.
@@ -82,26 +95,62 @@ def robinhood_connect(user_id: str = Depends(get_current_user_id)):
         return {"mock": True, "holdings": rows}
 
     try:
-        url = robinhood.build_authorization_url(user_id)
+        url, txn_id = robinhood.build_authorization_url(user_id)
     except Exception as e:
         logger.error("Robinhood connect failed: %s", e)
         raise HTTPException(status_code=502, detail=f"Robinhood connect failed: {e}")
+
+    # Bind the OAuth transaction to the browser that started it. HttpOnly so
+    # JS cannot read the cookie; SameSite=Lax so it is sent on the top-level
+    # redirect back from Robinhood but not on cross-site subresource requests;
+    # path scoped to the callback so it is never attached to any other route;
+    # max_age matches the server-side _PENDING_TTL.
+    response.set_cookie(
+        key=_RH_TXN_COOKIE,
+        value=txn_id,
+        max_age=600,
+        httponly=True,
+        secure=_COOKIES_SECURE,
+        samesite="lax",
+        path="/api/broker/robinhood/callback",
+    )
     return {"authorization_url": url}
 
 
 @router.get("/broker/robinhood/callback")
-def robinhood_callback(code: str = "", state: str = "", error: str = ""):
+def robinhood_callback(
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    rh_oauth_txn: str | None = Cookie(default=None),
+):
     """
-    OAuth redirect target (browser, no auth header — identity carried by `state`).
-    Exchanges the code, fetches holdings via MCP, stores the snapshot, and DISCARDS
-    the token. Then redirects the user back to the app.
+    OAuth redirect target. The acting StockPilot identity is NOT taken from
+    the query string -- it is proven by the `rh_oauth_txn` HttpOnly cookie
+    the backend set on the browser when the flow started. The cookie value
+    must match the server-side pending entry for the given `state`, or the
+    exchange is refused. The ephemeral access token is used in memory only
+    and discarded; the refresh token is Fernet-encrypted before storage.
     """
-    if error:
-        return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")
+    # Always clear the single-use transaction cookie, even on error paths.
+    def _redirect(target: str) -> RedirectResponse:
+        resp = RedirectResponse(target)
+        resp.delete_cookie(_RH_TXN_COOKIE, path="/api/broker/robinhood/callback")
+        return resp
 
-    pending = robinhood.consume_state(state)
-    if not pending or not code:
-        return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")
+    if error:
+        return _redirect(f"{FRONTEND_URL}/chat?broker=error")
+
+    if not code or not state or not rh_oauth_txn:
+        logger.warning("Robinhood callback rejected: missing code/state/cookie")
+        return _redirect(f"{FRONTEND_URL}/chat?broker=error")
+
+    pending = robinhood.consume_state(state, rh_oauth_txn)
+    if not pending:
+        # consume_state logs the specific reason (missing/mismatched cookie,
+        # unknown state, or expired entry). All collapse to the same user-
+        # visible error so an attacker cannot distinguish them.
+        return _redirect(f"{FRONTEND_URL}/chat?broker=error")
 
     try:
         token = robinhood.exchange_code(code, pending["code_verifier"])
@@ -121,6 +170,6 @@ def robinhood_callback(code: str = "", state: str = "", error: str = ""):
             )
     except Exception as e:
         logger.error("Robinhood callback failed: %s", e)
-        return RedirectResponse(f"{FRONTEND_URL}/chat?broker=error")
+        return _redirect(f"{FRONTEND_URL}/chat?broker=error")
 
-    return RedirectResponse(f"{FRONTEND_URL}/chat?broker=connected")
+    return _redirect(f"{FRONTEND_URL}/chat?broker=connected")
