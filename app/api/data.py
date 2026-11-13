@@ -1,6 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
+from typing import Literal, Optional
+import re
+import threading
+import time
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
@@ -37,10 +40,53 @@ def remove_holding(ticker: str, user_id: str = Depends(get_current_user_id)):
 
 
 # ---------------- Analysts ----------------
+# Allowed platforms are modelled as a Literal so unsupported values (which
+# the DB check-constraint also rejects) never reach the sink.
+AnalystPlatform = Literal["youtube", "twitter", "instagram"]
+
+# Character allowlist for a bare YouTube handle. YouTube itself limits
+# @handles to A-Z/a-z/0-9/._- within 3..30 chars; we allow up to 100 to
+# cover channel-id / username slugs embedded in a URL without being lax
+# enough for an attacker to steer the lookup into expensive branches.
+_YOUTUBE_HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+
+# Per-user cap on analyst rows. Prevents one tenant from creating thousands
+# of analyst_sources rows, each of which later costs shared YouTube Data API
+# quota on every sync run.
+_MAX_ANALYSTS_PER_USER = 50
+
+# Simple in-process rate limiter for POST /api/analysts. Each add-analyst
+# call pre-flights the shared YouTube Data API, so an unthrottled loop from
+# a single tenant can drain the project's daily quota in seconds. A single
+# backend process per Cloud Run instance makes an in-process limiter a
+# usable first line of defence; Cloud Run concurrency keeps the fan-out
+# bounded. For multi-instance deployments, a shared store (Redis/Supabase)
+# should back this — tracked as follow-up.
+_RATE_LIMIT_WINDOW_SECONDS = 60
+_RATE_LIMIT_MAX_PER_WINDOW = 10
+_rate_lock = threading.Lock()
+_rate_hits: dict[str, list[float]] = {}
+
+
+def _rate_limit_check(user_id: str) -> None:
+    """Raise HTTPException(429) if `user_id` has exceeded the add-analyst rate."""
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW_SECONDS
+    with _rate_lock:
+        hits = [t for t in _rate_hits.get(user_id, ()) if t > cutoff]
+        if len(hits) >= _RATE_LIMIT_MAX_PER_WINDOW:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many analyst additions. Please slow down and try again shortly.",
+            )
+        hits.append(now)
+        _rate_hits[user_id] = hits
+
+
 class AnalystIn(BaseModel):
-    platform: str
-    handle: str
-    url: Optional[str] = None
+    platform: AnalystPlatform
+    handle: str = Field(..., min_length=1, max_length=200)
+    url: Optional[str] = Field(default=None, max_length=500)
 
 
 @router.get("/analysts")
@@ -52,6 +98,12 @@ def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
     """
     Given whatever the user typed (URL or handle), return (display_handle, channel_url).
     For YouTube: extracts @handle from a full URL so we store the clean name.
+
+    Raises HTTPException(400) if the YouTube handle contains characters
+    outside the YouTube-handle allowlist. Validating before we call
+    channel_exists() is critical: an unconstrained handle flows into the
+    YouTube Data API lookup URL, and an unparseable one would otherwise
+    land in expensive fallback branches that burn shared project quota.
     """
     import re
     raw = raw.strip()
@@ -64,6 +116,14 @@ def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
             return m.group(1), raw
         # Already a plain handle like "@SRxTrades" or "SRxTrades"
         handle = raw.lstrip("@")
+        if not _YOUTUBE_HANDLE_RE.match(handle):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Invalid YouTube handle. Use letters, digits, '.', '_' or '-' "
+                    "(1–100 characters), e.g. '@SRxTrades'."
+                ),
+            )
         url = f"https://www.youtube.com/@{handle}"
         return handle, url
     # Twitter / Instagram — strip leading @
@@ -72,6 +132,20 @@ def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
 
 @router.post("/analysts")
 def add_analyst(body: AnalystIn, user_id: str = Depends(get_current_user_id)):
+    # Rate-limit before touching the shared YouTube Data API key.
+    _rate_limit_check(user_id)
+
+    # Per-account cap. Also prevents an unbounded number of analyst rows
+    # from inflating every subsequent sync run's YouTube quota cost.
+    if store.count_analysts(user_id) >= _MAX_ANALYSTS_PER_USER:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Analyst limit reached ({_MAX_ANALYSTS_PER_USER}). "
+                "Remove an existing analyst before adding a new one."
+            ),
+        )
+
     handle, url = _parse_handle(body.platform, body.handle)
     if body.platform == "youtube" and not channel_exists(url):
         raise HTTPException(

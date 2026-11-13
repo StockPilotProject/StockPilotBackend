@@ -130,6 +130,21 @@ def add_analyst(user_id: str, platform: str, handle: str, url: str | None) -> di
     return res.data[0] if res.data else {}
 
 
+def count_analysts(user_id: str) -> int:
+    """Return the total number of analyst sources a user has already added.
+    Used to enforce a per-account cap at write time (defense against one
+    tenant creating thousands of analyst rows, each of which later costs
+    shared YouTube quota on every sync)."""
+    res = service_client().table("analyst_sources").select(
+        "id", count="exact"
+    ).eq("user_id", user_id).execute()
+    # supabase-py returns the total count on `.count` when count="exact"
+    count = getattr(res, "count", None)
+    if count is not None:
+        return int(count)
+    return len(res.data or [])
+
+
 def delete_analyst(user_id: str, analyst_id: str) -> None:
     service_client().table("analyst_sources").delete().eq(
         "user_id", user_id
