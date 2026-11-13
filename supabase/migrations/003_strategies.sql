@@ -19,8 +19,12 @@ create table if not exists public.strategies (
     created_at     timestamptz default now()
 );
 
--- No RLS — strategies are shared read-only knowledge, not per-user data.
--- Backend reads via service_role; no writes from the frontend.
+-- NOTE: this table originally held only shared read-only knowledge, so RLS
+-- was deliberately omitted here. Migration 004_fact_ledger.sql later added
+-- `analyst_id`, `source_url` and `user_id` columns, turning this into a
+-- mixed shared + per-tenant table. RLS and a read policy are therefore
+-- enabled in migration 009_strategies_rls.sql — do not re-disable them.
+-- Backend writes continue to use the service_role client (RLS-bypass).
 
 -- ============================================================
 -- Seed: 25 well-known candlestick patterns
