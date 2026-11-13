@@ -16,6 +16,7 @@ from app.tools.options_board import make_options_board_tool
 from app.agents.detail_extraction import extract_detail, extract_options_board
 from app.models.analysis import AnalysisResult
 from app import config
+from app.limits import MAX_TOOL_CALLS_PER_REQUEST, normalize_tickers
 
 logger = logging.getLogger(__name__)
 MAX_HOPS = 4
@@ -89,6 +90,10 @@ def run_research(
     user_id: str = "",
 ) -> list[AnalysisResult]:
     logger.info("run_research | user=%s tickers=%s", user_id[:8] if user_id else "anon", tickers)
+    # Defence-in-depth: /api/intent already caps and normalises these, but the
+    # function is callable from tests and future entry points too. Clipping here
+    # mirrors the request-layer cap (CWE-770).
+    tickers = normalize_tickers(tickers)
     tools = TOOLS + [make_analyst_facts_tool(user_id), make_all_analyst_facts_tool(user_id)]
     trades_user = config.is_trades_user(user_id)
     options_bullet = ""
@@ -111,6 +116,11 @@ def run_research(
     msgs.append(HumanMessage(content=f"{ticker_hint}{message}"))
 
     tool_messages: list[ToolMessage] = []
+    # Per-request fan-out budget and dedupe cache. MAX_HOPS caps the number of
+    # LLM turns; these additionally cap the TOTAL number of tool calls executed
+    # across all turns and short-circuit identical repeated calls (CWE-770).
+    tool_calls_used = 0
+    tool_call_cache: dict[tuple, str] = {}
     for hop in range(MAX_HOPS):
         resp = llm_with_tools.invoke(msgs)
         msgs.append(resp)
@@ -120,11 +130,30 @@ def run_research(
         if not tool_calls:
             break
         for tc in resp.tool_calls:
-            tool = tool_map.get(tc["name"])
+            if tool_calls_used >= MAX_TOOL_CALLS_PER_REQUEST:
+                logger.info(
+                    "run_research | per-request tool-call budget exhausted (max=%d) — dropping remaining calls",
+                    MAX_TOOL_CALLS_PER_REQUEST,
+                )
+                out = f"tool call dropped: per-request budget of {MAX_TOOL_CALLS_PER_REQUEST} tool calls exceeded"
+                tm = ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"])
+                msgs.append(tm)
+                continue
             try:
-                out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
-            except Exception as e:
-                out = f"tool error: {e}"
+                cache_key = (tc["name"], json.dumps(tc.get("args") or {}, sort_keys=True, default=str))
+            except Exception:
+                cache_key = (tc["name"], repr(tc.get("args")))
+            cached = tool_call_cache.get(cache_key)
+            if cached is not None:
+                out = cached
+            else:
+                tool = tool_map.get(tc["name"])
+                try:
+                    out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
+                except Exception as e:
+                    out = f"tool error: {e}"
+                tool_call_cache[cache_key] = out
+                tool_calls_used += 1
             tm = ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"])
             msgs.append(tm)
             tool_messages.append(tm)
