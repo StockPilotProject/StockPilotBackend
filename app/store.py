@@ -61,13 +61,25 @@ def delete_broker(user_id: str, broker: str) -> None:
 # See app/broker_crypto.py — values here are already encrypted before they
 # reach this module; store.py never encrypts/decrypts itself.
 
+# Default lifetime for a stored refresh token. Combined with `last_used_at`
+# this bounds how long a dormant Robinhood grant can sit at rest even if the
+# user never explicitly disconnects. The purge-and-revoke job (see
+# `purge_and_revoke_expired_broker_credentials`) uses this to age credentials
+# out and best-effort revoke them upstream.
+BROKER_CREDENTIAL_TTL_DAYS = 90
+
+
 def save_broker_credential(user_id: str, broker: str, encrypted_refresh_token: str, scope: str | None) -> None:
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(days=BROKER_CREDENTIAL_TTL_DAYS)
     service_client().table("broker_credentials").upsert(
         {
             "user_id": user_id,
             "broker": broker,
             "encrypted_refresh_token": encrypted_refresh_token,
             "scope": scope,
+            "last_used_at": now.isoformat(),
+            "expires_at": expires_at.isoformat(),
         },
         on_conflict="user_id,broker",
     ).execute()
@@ -75,15 +87,75 @@ def save_broker_credential(user_id: str, broker: str, encrypted_refresh_token: s
 
 def get_broker_credential(user_id: str, broker: str) -> dict | None:
     res = service_client().table("broker_credentials").select(
-        "encrypted_refresh_token, scope, created_at"
+        "encrypted_refresh_token, scope, created_at, last_used_at, expires_at"
     ).eq("user_id", user_id).eq("broker", broker).limit(1).execute()
     return res.data[0] if res.data else None
+
+
+def touch_broker_credential(user_id: str, broker: str) -> None:
+    """Stamp `last_used_at` on a successful refresh/mint so the purge job can
+    age out credentials that are dormant (never used again after the OAuth
+    callback). Separate from `save_broker_credential` because the common
+    non-rotating path must not rewrite the ciphertext."""
+    service_client().table("broker_credentials").update(
+        {"last_used_at": _now()}
+    ).eq("user_id", user_id).eq("broker", broker).execute()
 
 
 def delete_broker_credential(user_id: str, broker: str) -> None:
     service_client().table("broker_credentials").delete().eq(
         "user_id", user_id
     ).eq("broker", broker).execute()
+
+
+def list_expired_broker_credentials(now: datetime | None = None) -> list[dict]:
+    """Return credentials whose `expires_at` is in the past. Used by the
+    purge-and-revoke job to find dormant Robinhood grants that should be
+    aged out and (best-effort) revoked upstream before the row is deleted.
+    """
+    cutoff = (now or datetime.now(timezone.utc)).isoformat()
+    res = service_client().table("broker_credentials").select(
+        "user_id, broker, encrypted_refresh_token, expires_at"
+    ).lt("expires_at", cutoff).execute()
+    return res.data or []
+
+
+def purge_and_revoke_expired_broker_credentials() -> int:
+    """Age-out job: for every expired `broker_credentials` row, best-effort
+    revoke the refresh token upstream and then delete the local row.
+
+    Must be scheduled by the operator (Cloud Scheduler / cron). Returns the
+    number of rows purged. Import lives inside the function so this module
+    stays free of broker-specific dependencies at import time.
+    """
+    import logging as _logging
+    from app import broker_crypto
+    from app.brokers import robinhood
+
+    log = _logging.getLogger(__name__)
+    rows = list_expired_broker_credentials()
+    purged = 0
+    for row in rows:
+        broker = row.get("broker")
+        user_id = row.get("user_id")
+        try:
+            if broker == "robinhood" and row.get("encrypted_refresh_token"):
+                try:
+                    rt = broker_crypto.decrypt(row["encrypted_refresh_token"])
+                    robinhood.revoke_refresh_token(rt)
+                except Exception as e:
+                    log.warning(
+                        "purge_and_revoke | upstream revoke failed user=%s broker=%s err=%s",
+                        user_id, broker, e,
+                    )
+            delete_broker_credential(user_id, broker)
+            purged += 1
+        except Exception as e:
+            log.error(
+                "purge_and_revoke | delete failed user=%s broker=%s err=%s",
+                user_id, broker, e,
+            )
+    return purged
 
 
 # ---------------- Holdings ----------------

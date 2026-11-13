@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 MCP_URL = "https://agent.robinhood.com/mcp/trading"
 AUTHORIZATION_ENDPOINT = "https://robinhood.com/oauth"
 TOKEN_ENDPOINT = "https://api.robinhood.com/oauth2/token/"
+# Robinhood's discovered OAuth metadata does not advertise an RFC-7009 revocation
+# endpoint, but their OAuth implementation accepts a POST to /oauth2/revoke_token/
+# on the same host (observed in the mobile client). This is best-effort: a
+# non-2xx or network failure must not block local disconnect.
+REVOCATION_ENDPOINT = "https://api.robinhood.com/oauth2/revoke_token/"
 REGISTRATION_ENDPOINT = "https://agent.robinhood.com/oauth/trading/register"
 SCOPE = "internal"
 
@@ -151,6 +156,45 @@ def refresh_access_token(refresh_token: str) -> dict:
     resp = httpx.post(TOKEN_ENDPOINT, data=data, timeout=20)
     resp.raise_for_status()
     return resp.json()
+
+
+def revoke_refresh_token(refresh_token: str) -> bool:
+    """
+    Best-effort upstream revocation of a Robinhood OAuth refresh token.
+
+    Posts the (decrypted) refresh token to Robinhood's token-revocation endpoint
+    (RFC 7009 shape). Returns True when the broker returned a 2xx (grant
+    invalidated upstream) and False on any failure -- the caller is expected to
+    log the failure and still proceed with local credential deletion so the
+    app-side kill switch stays authoritative (see docs/trades-execution-design.md
+    §6b). This function MUST NOT raise: callers are structured around a boolean
+    best-effort contract.
+    """
+    if not refresh_token:
+        return False
+    try:
+        client_id = _get_client_id()
+    except Exception as e:
+        logger.warning("Robinhood revoke: client_id unavailable (%s)", e)
+        return False
+    data = {
+        "token": refresh_token,
+        "token_type_hint": "refresh_token",
+        "client_id": client_id,
+    }
+    try:
+        resp = httpx.post(REVOCATION_ENDPOINT, data=data, timeout=20)
+    except httpx.HTTPError as e:
+        logger.warning("Robinhood revoke: transport error (%s)", e)
+        return False
+    if 200 <= resp.status_code < 300:
+        logger.info("Robinhood revoke: upstream grant invalidated (status=%d)", resp.status_code)
+        return True
+    logger.warning(
+        "Robinhood revoke: non-2xx response status=%d body=%r",
+        resp.status_code, resp.text[:200],
+    )
+    return False
 
 
 # ---------------- Minimal MCP client (Streamable HTTP / JSON-RPC) ----------------

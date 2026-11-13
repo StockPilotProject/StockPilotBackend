@@ -80,9 +80,24 @@ def _mint_access_token(user_id: str) -> str | None:
     access_token = token["access_token"]
     new_refresh = token.get("refresh_token")
     if new_refresh and new_refresh != refresh_token:
+        # Rotation: persist the new refresh token first so a crash between
+        # steps leaves the account recoverable, then best-effort revoke the
+        # superseded one upstream (otherwise the old grant stays live at
+        # Robinhood even though we've thrown away our only pointer to it).
         store.save_broker_credential(
             user_id, "robinhood", broker_crypto.encrypt(new_refresh), token.get("scope"),
         )
+        try:
+            robinhood.revoke_refresh_token(refresh_token)
+        except Exception as e:  # defensive: revoke_refresh_token is best-effort / no-raise
+            logger.warning("Options board | superseded-token revoke failed: %s", e)
+    else:
+        # No rotation this call -- just stamp last_used_at so the purge job can
+        # age out dormant credentials.
+        try:
+            store.touch_broker_credential(user_id, "robinhood")
+        except Exception as e:
+            logger.warning("Options board | touch_broker_credential failed: %s", e)
     return access_token
 
 
