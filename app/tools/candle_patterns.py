@@ -109,7 +109,12 @@ def identify_patterns(llm: BaseChatModel, ticker: str, period: str = "3mo") -> s
     if not patterns:
         return f"{ticker} candle patterns ({period}): no clear patterns detected. Trend: {trend}."
 
-    # Fetch interpretations from the strategies table for matched pattern names
+    # Fetch interpretations from the strategies table for matched pattern names.
+    # Scoped to built-in rows only (analyst_id IS NULL) — see the comment on
+    # store.get_strategies_by_names. Without that filter, any tenant's ingested
+    # strategy row named (e.g.) "Hammer" would be read into another tenant's
+    # synthesis prompt as if it were trusted knowledge (CWE-1427 cross-tenant
+    # LLM-prompt injection channel).
     names = [p["name"] for p in patterns]
     strategy_rows = store.get_strategies_by_names(names)
     interp_map = {row["name"]: row for row in strategy_rows}

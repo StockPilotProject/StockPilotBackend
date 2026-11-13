@@ -13,6 +13,7 @@ from app.tools.youtube import get_transcript
 from app.config import LLM
 from app.tools.candle_patterns import identify_patterns
 from app.tools.underlying_context import get_underlying_context, _action_label, _clean_recommendation_key
+from app.agents.prompt_safety import TOOL_UNAVAILABLE_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -284,9 +285,14 @@ def get_youtube_transcript(url: str) -> str:
     chart patterns or price levels, also call get_candles for the relevant tickers."""
     try:
         _, text = get_transcript(url)
-        return f"YouTube transcript:\n{text[:8000]}"
     except Exception as e:
-        return f"transcript error: {e}"
+        # Never echo the raw exception string back into the prompt: the YouTube
+        # transcript provider is a third-party service and an attacker can
+        # influence the error body a residential proxy returns. Log the detail
+        # and feed the model a fixed marker. See CWE-1427.
+        logger.warning("get_youtube_transcript | %s failed: %s", url, e)
+        return f"YouTube transcript: {TOOL_UNAVAILABLE_MARKER}"
+    return f"YouTube transcript:\n{text[:8000]}"
 
 
 @tool

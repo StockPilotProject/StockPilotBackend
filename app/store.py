@@ -222,9 +222,38 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
-    service_client().table("strategies").upsert({
-        "name": strategy["name"],
+    """Insert an analyst-sourced strategy into the strategies table.
+
+    Deliberately NOT upserting on_conflict="name": the old behavior let any
+    tenant's ingested row overwrite another tenant's (and even the built-in
+    seed row) because the only unique key on the table is `name`. That is
+    the cross-tenant LLM-prompt-injection channel described in CWE-1427 —
+    attacker's ingestion run poisons a globally shared row that every other
+    tenant's identify_candle_patterns tool reads back into the synthesis
+    prompt. Instead we:
+      1. Refuse to write any row whose `name` already exists (built-in or
+         belonging to another analyst/user) — the strategy is simply
+         skipped at ingest time.
+      2. Store the row with the analyst/user attribution it was captured
+         with, so get_analyst_strategies() can scope reads to the owning
+         user_id (defense in depth, matches RLS semantics on other tables).
+
+    This keeps the on-disk `name UNIQUE` constraint (migration 003) honored
+    without a migration while removing the shared mutation channel.
+    """
+    sb = service_client()
+    name = strategy.get("name")
+    if not name:
+        return
+    existing = sb.table("strategies").select("id, analyst_id, user_id").eq(
+        "name", name
+    ).limit(1).execute()
+    if existing.data:
+        # Name is taken by a built-in or another analyst's row. Do not touch
+        # it — overwriting is exactly the attack path we're closing.
+        return
+    sb.table("strategies").insert({
+        "name": name,
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
         "signal": strategy.get("signal", "neutral"),
@@ -236,7 +265,7 @@ def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: 
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }).execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -310,12 +339,22 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
 
 
 def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+    """Fetch BUILT-IN strategy rows for the given pattern names.
+
+    Scoped to analyst_id IS NULL — these are the 26 seeded candlestick
+    patterns from migrations/003_strategies.sql. Analyst-ingested strategy
+    rows (non-null analyst_id, written by save_analyst_strategy) are
+    intentionally excluded here: that text is third-party / cross-tenant
+    content and must NOT flow into the synthesis prompt via the
+    identify_candle_patterns tool. See CWE-1427 — the original query had
+    no scoping, so any user's ingested row with the same name could
+    overwrite the interpretation another user's evaluation would read.
+    """
     if not names:
         return []
     res = service_client().table("strategies").select(
         "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
+    ).in_("name", names).is_("analyst_id", "null").execute()
     return res.data or []
 
 
