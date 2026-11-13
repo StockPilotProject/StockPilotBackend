@@ -19,8 +19,15 @@ create table if not exists public.strategies (
     created_at     timestamptz default now()
 );
 
--- No RLS — strategies are shared read-only knowledge, not per-user data.
--- Backend reads via service_role; no writes from the frontend.
+-- NOTE: this table originally held only shared read-only pattern knowledge,
+-- but migration 004_fact_ledger.sql adds analyst_id/source_url/user_id and
+-- the backend now writes per-user analyst-sourced strategy rows here
+-- (see app/store.py: save_analyst_strategy). Row Level Security and the
+-- explicit grant lockdown for this table are therefore installed in
+-- migration 009_strategies_rls.sql — built-in rows (analyst_id is null)
+-- are world-readable to authenticated users; analyst-sourced rows are
+-- scoped to their owner; all writes go through the service_role client.
+-- Do not rely on the ordering of 003/004 to leave this table unprotected.
 
 -- ============================================================
 -- Seed: 25 well-known candlestick patterns
