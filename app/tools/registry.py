@@ -289,13 +289,23 @@ def get_youtube_transcript(url: str) -> str:
         return f"transcript error: {e}"
 
 
-@tool
-def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
-    """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
-    patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
-    dates, signal direction, and stored interpretation from the strategy library.
-    Call this for EVERY evaluate request — it is a required part of the context bundle."""
-    return identify_patterns(LLM, ticker, period)
+def make_identify_candle_patterns_tool(user_id: str):
+    """Returns an identify_candle_patterns tool bound to a specific user_id.
+
+    The strategies lookup is tenant-scoped (see store.get_strategies_by_names),
+    so this tool must know whose context it is enriching. Keeping the tool name
+    stable preserves the research agent prompt and existing tool-call parsing.
+    """
+
+    @tool
+    def identify_candle_patterns(ticker: str, period: str = "3mo") -> str:
+        """Analyse the last 30 daily candles for a ticker and identify well-known candlestick
+        patterns (Hammer, Engulfing, Morning Star, etc.). Returns the detected patterns with
+        dates, signal direction, and stored interpretation from the strategy library.
+        Call this for EVERY evaluate request — it is a required part of the context bundle."""
+        return identify_patterns(LLM, user_id, ticker, period)
+
+    return identify_candle_patterns
 
 
 def make_analyst_facts_tool(user_id: str):
@@ -389,6 +399,7 @@ TOOLS = [
     get_market_movers,
     get_earnings_report,
     get_youtube_transcript,
-    identify_candle_patterns,
 ]
-# get_analyst_facts is user-scoped; injected per-request in graph.py via make_analyst_facts_tool()
+# identify_candle_patterns and get_analyst_facts are user-scoped; injected
+# per-request in graph.py via make_identify_candle_patterns_tool() /
+# make_analyst_facts_tool().
