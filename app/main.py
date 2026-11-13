@@ -43,11 +43,23 @@ app.include_router(sessions_router, prefix="/api")
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     import logging
+    import uuid
     logger = logging.getLogger("app.main")
-    logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    # Correlation id for the operator to find the full traceback in server logs.
+    correlation_id = uuid.uuid4().hex
+    # Log full detail server-side only. The response body MUST NOT contain
+    # str(exc): third-party exceptions (notably googleapiclient.errors.HttpError)
+    # embed the request URI with `key=<secret>` in their str().
+    logger.exception(
+        "Unhandled error on %s %s (correlation_id=%s)",
+        request.method, request.url.path, correlation_id,
+    )
     return JSONResponse(
         status_code=500,
-        content={"error": str(exc)},
+        content={
+            "error": "Internal server error",
+            "correlation_id": correlation_id,
+        },
     )
 
 
