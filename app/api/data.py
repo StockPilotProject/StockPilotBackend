@@ -4,7 +4,7 @@ from typing import Optional
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
-from app.services.youtube_monitor import channel_exists
+from app.services.youtube_monitor import channel_exists, YouTubeLookupError
 from app import store
 
 router = APIRouter()
@@ -73,11 +73,23 @@ def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
 @router.post("/analysts")
 def add_analyst(body: AnalystIn, user_id: str = Depends(get_current_user_id)):
     handle, url = _parse_handle(body.platform, body.handle)
-    if body.platform == "youtube" and not channel_exists(url):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Analyst @{handle} not found on YouTube. Check the handle and try again.",
-        )
+    if body.platform == "youtube":
+        try:
+            exists = channel_exists(url)
+        except YouTubeLookupError:
+            # Upstream YouTube Data API failure — e.g. quotaExceeded or 5xx.
+            # Surface a generic 503 instead of letting the raw HttpError (whose
+            # str() embeds `?...&key=<YOUTUBE_API_KEY>`) escape to the global
+            # handler.
+            raise HTTPException(
+                status_code=503,
+                detail="YouTube lookup temporarily unavailable. Please try again later.",
+            )
+        if not exists:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Analyst @{handle} not found on YouTube. Check the handle and try again.",
+            )
     saved = store.add_analyst(user_id, body.platform, handle, url)
     return {"analyst": saved}
 
