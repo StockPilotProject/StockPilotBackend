@@ -6,6 +6,23 @@ that came from a verified token (see app/auth.py).
 from datetime import datetime, timedelta, timezone
 from app.supa import service_client
 
+# Hard server-side cap on client-controllable page sizes. Any caller-supplied
+# `limit` is clamped to [1, MAX_PAGE] inside the store functions so route-level
+# validation cannot be bypassed by other internal callers.
+MAX_PAGE = 200
+
+
+def _clamp_limit(limit: int, default: int = 50) -> int:
+    try:
+        n = int(limit)
+    except (TypeError, ValueError):
+        return default
+    if n < 1:
+        return 1
+    if n > MAX_PAGE:
+        return MAX_PAGE
+    return n
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -294,6 +311,7 @@ def get_all_analyst_facts(
     if since_days is not None:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
         q = q.gte("published_at", cutoff)
+    limit = _clamp_limit(limit, default=30)
     res = q.order("published_at", desc=True).limit(limit).execute()
     return res.data or []
 
@@ -320,6 +338,7 @@ def get_strategies_by_names(names: list[str]) -> list[dict]:
 
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
+    limit = _clamp_limit(limit, default=20)
     res = service_client().table("evaluations").select(
         "ticker, overview, bull_case, bear_case, confidence, youtube_source, generated_at"
     ).eq("user_id", user_id).order("generated_at", desc=True).limit(limit).execute()
@@ -339,6 +358,7 @@ def create_chat_session(user_id: str, title: str) -> dict:
 
 
 def list_chat_sessions(user_id: str, limit: int = 50) -> list[dict]:
+    limit = _clamp_limit(limit, default=50)
     res = service_client().table("chat_sessions").select(
         "id, title, created_at, updated_at"
     ).eq("user_id", user_id).order("updated_at", desc=True).limit(limit).execute()

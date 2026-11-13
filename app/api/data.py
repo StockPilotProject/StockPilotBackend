@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional
 from app.auth import get_current_user_id
@@ -90,7 +90,10 @@ def remove_analyst(analyst_id: str, user_id: str = Depends(get_current_user_id))
 
 # ---------------- Evaluations ----------------
 @router.get("/evaluations")
-def list_evaluations(limit: int = 20, user_id: str = Depends(get_current_user_id)):
+def list_evaluations(
+    limit: int = Query(20, ge=1, le=200),
+    user_id: str = Depends(get_current_user_id),
+):
     return {"evaluations": store.get_recent_evaluations(user_id, limit)}
 
 
@@ -98,7 +101,7 @@ def list_evaluations(limit: int = 20, user_id: str = Depends(get_current_user_id
 @router.get("/analyst-digest")
 def analyst_digest(
     analyst: Optional[str] = None,
-    limit: int = 30,
+    limit: int = Query(30, ge=1, le=200),
     user_id: str = Depends(get_current_user_id),
 ):
     """Structured 'what did my analysts say' data — grouped by analyst,

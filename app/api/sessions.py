@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Any, Optional
 from app.auth import get_current_user_id
@@ -37,7 +37,10 @@ def create_session(body: SessionCreate, user_id: str = Depends(get_current_user_
 
 
 @router.get("/sessions")
-def list_sessions(limit: int = 50, user_id: str = Depends(get_current_user_id)):
+def list_sessions(
+    limit: int = Query(50, ge=1, le=200),
+    user_id: str = Depends(get_current_user_id),
+):
     return {"sessions": store.list_chat_sessions(user_id, limit=limit)}
 
 
