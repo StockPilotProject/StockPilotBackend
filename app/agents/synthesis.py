@@ -14,6 +14,12 @@ from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
 from app.graph.state import AgentState
 from app.models.analysis import AnalysisResult
 from app.agents.detail_extraction import extract_detail, extract_options_board
+from app.agents.prompt_safety import (
+    SYSTEM_DATA_BOUNDARY_RULE,
+    build_context_bundle,
+    sanitize_evaluation_dict,
+    sanitize_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +76,14 @@ def synthesis_node(state: AgentState, llm: BaseChatModel) -> dict:
 
     # get_options_board is excluded from the synthesis bundle on purpose: its exact
     # strike/OI/volume numbers are appended verbatim below, never paraphrased by the LLM.
-    context_chunks = [
-        f"[{getattr(m, 'name', 'tool')}]\n{m.content}"
+    # Each remaining tool message is wrapped in a random, per-call delimiter and
+    # control-char-stripped before concatenation so attacker-controlled content
+    # (YouTube transcripts, stored strategy notes) cannot forge a fence close
+    # and inject text that the LLM would read as a directive. See prompt_safety.
+    bundle, _delim = build_context_bundle(
+        (getattr(m, "name", "tool"), m.content)
         for m in tool_messages if getattr(m, "name", "") != "get_options_board"
-    ]
-    bundle = "\n\n".join(context_chunks) or "(no tool data was gathered)"
+    )
 
     portfolio = state.get("portfolio")
     tickers = state.get("tickers_of_interest") or (portfolio.tickers() if portfolio else [])
@@ -86,8 +95,9 @@ def synthesis_node(state: AgentState, llm: BaseChatModel) -> dict:
         f"GATHERED CONTEXT:\n{bundle}"
     )
 
+    system_prompt = SYSTEM_DATA_BOUNDARY_RULE + SYNTH_PROMPT
     try:
-        resp = llm.invoke([SystemMessage(content=SYNTH_PROMPT), HumanMessage(content=human)])
+        resp = llm.invoke([SystemMessage(content=system_prompt), HumanMessage(content=human)])
         data = _extract_json_array(resp.content)
     except Exception as e:
         logger.error("Synthesis failed: %s", e)
@@ -96,12 +106,26 @@ def synthesis_node(state: AgentState, llm: BaseChatModel) -> dict:
     evals = []
     for d in data if isinstance(data, list) else []:
         try:
-            d["kind"] = "portfolio"
-            board_text = extract_options_board(d.get("ticker", ""), tool_messages)
+            # Reject rows whose ticker is not in the focus list, strip markdown
+            # links from text fields, clamp per-field length. These are the
+            # output-side defenses against the LLM echoing attacker-authored
+            # content from a poisoned context bundle into the user's history.
+            d_clean = sanitize_evaluation_dict(d, tickers)
+            if d_clean is None:
+                logger.warning(
+                    "Synthesis | dropped evaluation row with disallowed/invalid ticker: %r",
+                    (d.get("ticker") if isinstance(d, dict) else d),
+                )
+                continue
+            d_clean["kind"] = "portfolio"
+            board_text = extract_options_board(d_clean.get("ticker", ""), tool_messages)
             if board_text:
-                d["detailed_analysis"] = (d.get("detailed_analysis", "") + "\n\n" + board_text).strip()
-            d["detail"] = extract_detail(d.get("ticker", ""), tool_messages)
-            evals.append(AnalysisResult(**d))
+                # options-board text is server-generated from already-validated
+                # tool output, but still re-sanitize to apply the length cap.
+                merged = (d_clean.get("detailed_analysis", "") + "\n\n" + board_text).strip()
+                d_clean["detailed_analysis"] = sanitize_text("detailed_analysis", merged)
+            d_clean["detail"] = extract_detail(d_clean.get("ticker", ""), tool_messages)
+            evals.append(AnalysisResult(**d_clean))
         except Exception as ex:
             logger.warning("Synthesis | skipped evaluation row: %s", ex)
             continue

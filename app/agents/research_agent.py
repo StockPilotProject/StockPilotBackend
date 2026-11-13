@@ -14,6 +14,13 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, Tool
 from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool
 from app.tools.options_board import make_options_board_tool
 from app.agents.detail_extraction import extract_detail, extract_options_board
+from app.agents.prompt_safety import (
+    SYSTEM_DATA_BOUNDARY_RULE,
+    TOOL_UNAVAILABLE_MARKER,
+    build_context_bundle,
+    sanitize_evaluation_dict,
+    sanitize_text,
+)
 from app.models.analysis import AnalysisResult
 from app import config
 
@@ -122,18 +129,25 @@ def run_research(
         for tc in resp.tool_calls:
             tool = tool_map.get(tc["name"])
             try:
-                out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
+                out = tool.invoke(tc["args"]) if tool else TOOL_UNAVAILABLE_MARKER
             except Exception as e:
-                out = f"tool error: {e}"
+                # Do NOT echo the raw exception string into the ToolMessage: an
+                # upstream (e.g. yfinance HTTP body) that an attacker can
+                # influence could inject directives into the synthesis prompt
+                # this way. Log the detail and feed the model a fixed marker.
+                logger.warning("run_research | tool %s raised: %s", tc.get("name"), e)
+                out = TOOL_UNAVAILABLE_MARKER
             tm = ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"])
             msgs.append(tm)
             tool_messages.append(tm)
 
     # get_options_board is excluded from the synthesis bundle on purpose: its exact
     # strike/OI/volume numbers are appended verbatim below, never paraphrased by the LLM.
-    bundle = "\n\n".join(
-        f"[{m.name}]\n{m.content}" for m in tool_messages if m.name != "get_options_board"
-    ) or "(no tool data was gathered)"
+    # Each remaining tool message is wrapped in a random, per-call delimiter and
+    # control-char-stripped so attacker-controlled content cannot forge a fence close.
+    bundle, _delim = build_context_bundle(
+        (m.name, m.content) for m in tool_messages if m.name != "get_options_board"
+    )
     synth_human = (
         f"CURRENT QUESTION:\n{message}\n\n"
         f"FOCUS STOCKS: {', '.join(tickers) or '(infer from the question)'}\n\n"
@@ -141,7 +155,10 @@ def run_research(
     )
 
     try:
-        resp = llm.invoke([SystemMessage(content=RESEARCH_SYNTH_PROMPT), HumanMessage(content=synth_human)])
+        resp = llm.invoke([
+            SystemMessage(content=SYSTEM_DATA_BOUNDARY_RULE + RESEARCH_SYNTH_PROMPT),
+            HumanMessage(content=synth_human),
+        ])
         data = _extract_json_array(resp.content)
     except Exception as e:
         logger.error("Research synthesis failed: %s", e)
@@ -150,12 +167,22 @@ def run_research(
     results = []
     for d in data if isinstance(data, list) else []:
         try:
-            d["kind"] = "research"
-            board_text = extract_options_board(d.get("ticker", ""), tool_messages)
+            # Reject rows whose ticker is not in the focus list (when one was
+            # supplied by the router), strip markdown links, clamp length.
+            d_clean = sanitize_evaluation_dict(d, tickers)
+            if d_clean is None:
+                logger.warning(
+                    "Research | dropped result row with disallowed/invalid ticker: %r",
+                    (d.get("ticker") if isinstance(d, dict) else d),
+                )
+                continue
+            d_clean["kind"] = "research"
+            board_text = extract_options_board(d_clean.get("ticker", ""), tool_messages)
             if board_text:
-                d["detailed_analysis"] = (d.get("detailed_analysis", "") + "\n\n" + board_text).strip()
-            d["detail"] = extract_detail(d.get("ticker", ""), tool_messages)
-            results.append(AnalysisResult(**d))
+                merged = (d_clean.get("detailed_analysis", "") + "\n\n" + board_text).strip()
+                d_clean["detailed_analysis"] = sanitize_text("detailed_analysis", merged)
+            d_clean["detail"] = extract_detail(d_clean.get("ticker", ""), tool_messages)
+            results.append(AnalysisResult(**d_clean))
         except Exception as ex:
             logger.warning("Research | skipped result row: %s", ex)
             continue

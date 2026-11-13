@@ -11,6 +11,7 @@ import logging
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
 from app.tools.registry import TOOLS, make_analyst_facts_tool, make_all_analyst_facts_tool
+from app.agents.prompt_safety import TOOL_UNAVAILABLE_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +76,13 @@ def run_answer(llm: BaseChatModel, message: str, history: list[dict], user_id: s
         for tc in resp.tool_calls:
             tool = tool_map.get(tc["name"])
             try:
-                out = tool.invoke(tc["args"]) if tool else f"unknown tool {tc['name']}"
+                out = tool.invoke(tc["args"]) if tool else TOOL_UNAVAILABLE_MARKER
             except Exception as e:
-                out = f"tool error: {e}"
+                # Do NOT echo the raw exception string into the ToolMessage;
+                # an attacker-influenced upstream could seed a directive into
+                # the next LLM hop. Log the detail and feed a fixed marker.
+                logger.warning("run_answer | tool %s raised: %s", tc.get("name"), e)
+                out = TOOL_UNAVAILABLE_MARKER
             msgs.append(ToolMessage(content=str(out), tool_call_id=tc["id"], name=tc["name"]))
 
     # Hop budget exhausted — force a final answer from what we have.
