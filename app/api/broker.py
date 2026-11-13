@@ -84,8 +84,11 @@ def robinhood_connect(user_id: str = Depends(get_current_user_id)):
     try:
         url = robinhood.build_authorization_url(user_id)
     except Exception as e:
-        logger.error("Robinhood connect failed: %s", e)
-        raise HTTPException(status_code=502, detail=f"Robinhood connect failed: {e}")
+        # Don't echo upstream (Robinhood DCR/registration) error text to the
+        # caller: it can include internal URLs, credentials or configuration
+        # detail. Keep the full exception in the server log only.
+        logger.exception("Robinhood connect failed: %s", e)
+        raise HTTPException(status_code=502, detail="Robinhood connect failed")
     return {"authorization_url": url}
 
 
