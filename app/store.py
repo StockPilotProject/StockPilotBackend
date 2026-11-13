@@ -222,21 +222,54 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
 
 
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
-    service_client().table("strategies").upsert({
-        "name": strategy["name"],
+    """Upsert an analyst-sourced strategy into the strategies table.
+
+    Isolation rules (see migration 009_strategies_isolation.sql):
+      * The payload is validated against a strict server-side schema before
+        any DB call so that the ingest LLM cannot smuggle enum values,
+        oversized free-text, or malformed shapes into the shared table.
+      * Built-in pattern names (analyst_id is null) are reserved. A matching
+        name is refused by validate_analyst_strategy and ValueError is
+        raised; the caller logs it and skips the row.
+      * As defence in depth, if a built-in row with the same name is
+        already present we refuse the write even though the validator
+        should have caught it.
+      * The upsert conflict target is (analyst_id, name) so an analyst can
+        only overwrite its own prior row for that name. Combined with the
+        partial unique index, cross-tenant and name-squat on built-ins is
+        structurally impossible.
+    """
+    # Local import to keep the write path's module graph small and to
+    # avoid any import-time cycle between store and services.
+    from app.services.strategy_validation import validate_analyst_strategy
+
+    clean = validate_analyst_strategy(strategy)
+    sb = service_client()
+
+    # Defence in depth: refuse if a built-in (analyst_id is null) row with
+    # this name already exists. The validator already rejects the known
+    # built-in names, but this guards against any other seeded row that
+    # might be added later with analyst_id null.
+    existing = sb.table("strategies").select("id,analyst_id").eq(
+        "name", clean["name"]
+    ).is_("analyst_id", "null").limit(1).execute()
+    if existing.data:
+        raise ValueError("name collides with a built-in strategy row")
+
+    sb.table("strategies").upsert({
+        "name": clean["name"],
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
-        "signal": strategy.get("signal", "neutral"),
-        "pattern_type": strategy.get("pattern_type", "reversal"),
-        "description": strategy.get("description", ""),
-        "interpretation": strategy.get("description", ""),
-        "stance_hint": strategy.get("stance_hint", "watch"),
-        "reliability": strategy.get("reliability", "medium"),
+        "signal": clean["signal"],
+        "pattern_type": clean["pattern_type"],
+        "description": clean["description"],
+        "interpretation": clean["description"],
+        "stance_hint": clean["stance_hint"],
+        "reliability": clean["reliability"],
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="analyst_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -310,12 +343,18 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
 
 
 def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+    """Fetch BUILT-IN strategy rows for the given pattern names.
+
+    Only rows with analyst_id IS NULL are returned. Analyst-sourced rows
+    (sharing a name is still blocked at write time, but we filter here as
+    defence in depth) must never leak into the cross-tenant pattern tool
+    output rendered by app/tools/candle_patterns.py.
+    """
     if not names:
         return []
     res = service_client().table("strategies").select(
         "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
+    ).in_("name", names).is_("analyst_id", "null").execute()
     return res.data or []
 
 
