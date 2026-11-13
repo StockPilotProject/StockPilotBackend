@@ -1,4 +1,6 @@
 import logging
+import re
+import uuid
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import get_current_user_id
@@ -9,6 +11,13 @@ router = APIRouter()
 
 _VALID_PERIODS = {"1mo", "3mo", "6mo", "1y", "2y", "5y", "ytd", "max"}
 _VALID_INTERVALS = {"1d", "1wk", "1mo"}
+
+# Allow-list patterns applied before any upstream call so caller-controlled text
+# cannot reach (and be echoed from) an upstream client exception string.
+# Covers common equity/ETF symbols including exchange suffixes (e.g. BRK.B,
+# RELIANCE.NS) and short company-name search fragments.
+_TICKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-^]{0,19}$")
+_SEARCH_Q_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 .&\-^]{0,63}$")
 
 
 @router.get("/market/vix")
@@ -26,12 +35,20 @@ def search_stocks(q: str, user_id: str = Depends(get_current_user_id)):
     q = q.strip()
     if len(q) < 1:
         return {"results": []}
+    if not _SEARCH_Q_RE.match(q):
+        # Reject attacker-chosen text before it reaches the upstream client, so
+        # its exception string can't later be surfaced to the caller.
+        raise HTTPException(status_code=400, detail="Invalid search query")
     try:
         s = yf.Search(q, max_results=8)
         quotes = s.quotes or []
-    except Exception as e:
-        logger.error("Stock search failed for %r: %s", q, e)
-        raise HTTPException(status_code=502, detail=f"Search error: {e}")
+    except Exception:
+        correlation_id = uuid.uuid4().hex
+        logger.exception("Stock search failed for %r [cid=%s]", q, correlation_id)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Market data temporarily unavailable (correlation_id={correlation_id})",
+        )
 
     results = [
         {
@@ -58,12 +75,20 @@ def get_candles(
         period = "6mo"
     if interval not in _VALID_INTERVALS:
         interval = "1d"
+    if not _TICKER_RE.match(ticker or ""):
+        # Validate before invoking the upstream so attacker-chosen text does
+        # not get embedded in a yfinance/requests exception string.
+        raise HTTPException(status_code=400, detail="Invalid ticker")
 
     try:
         df = yf.Ticker(ticker).history(period=period, interval=interval)
-    except Exception as e:
-        logger.error("Candle fetch failed for %s: %s", ticker, e)
-        raise HTTPException(status_code=502, detail=f"Market data error: {e}")
+    except Exception:
+        correlation_id = uuid.uuid4().hex
+        logger.exception("Candle fetch failed for %s [cid=%s]", ticker, correlation_id)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Market data temporarily unavailable (correlation_id={correlation_id})",
+        )
 
     if df is None or df.empty:
         raise HTTPException(status_code=404, detail=f"No candle data for {ticker.upper()}")

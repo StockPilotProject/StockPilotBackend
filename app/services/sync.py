@@ -5,6 +5,7 @@ sync_analyst(user_id, analyst_row) → SyncResult
 sync_all_analysts(user_id)         → list[SyncResult]
 """
 import logging
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -53,8 +54,14 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
     try:
         videos = fetch_new_videos(channel_url, since)
     except Exception as e:
-        result.errors.append(f"Channel fetch failed: {e}")
-        logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
+        correlation_id = uuid.uuid4().hex
+        logger.exception(
+            "sync | %s channel fetch failed [cid=%s]",
+            analyst["handle"], correlation_id,
+        )
+        result.errors.append(
+            f"Channel fetch failed (correlation_id={correlation_id})"
+        )
         return result
 
     now = datetime.now(timezone.utc)
@@ -73,8 +80,15 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
             # untouched — once a residential proxy is configured, the next sync
             # re-checks this same window instead of having silently skipped past
             # these videos. Report it so it doesn't look like "0 new videos."
-            result.errors.append(f"Transcript fetch blocked by YouTube (IP throttled): {e}")
-            logger.error("sync | %s: transcript fetch blocked, aborting run: %s", analyst["handle"], e)
+            correlation_id = uuid.uuid4().hex
+            logger.exception(
+                "sync | %s: transcript fetch blocked, aborting run [cid=%s]",
+                analyst["handle"], correlation_id,
+            )
+            result.errors.append(
+                "Transcript fetch blocked by YouTube (IP throttled) "
+                f"(correlation_id={correlation_id})"
+            )
             return result
 
         if not transcript:
@@ -141,9 +155,17 @@ def sync_all_users() -> list[SyncResult]:
         for analyst in store.get_analysts_for_sync(user_id):
             try:
                 results.append(sync_analyst(user_id, analyst))
-            except Exception as e:
-                logger.error("sync | %s failed: %s", analyst["handle"], e)
-                results.append(SyncResult(analyst_id=analyst["id"], handle=analyst["handle"], errors=[str(e)]))
+            except Exception:
+                correlation_id = uuid.uuid4().hex
+                logger.exception(
+                    "sync | %s failed [cid=%s]",
+                    analyst["handle"], correlation_id,
+                )
+                results.append(SyncResult(
+                    analyst_id=analyst["id"],
+                    handle=analyst["handle"],
+                    errors=[f"Sync failed (correlation_id={correlation_id})"],
+                ))
 
     logger.info("sync | daily cron complete: %d analyst(s) synced", len(results))
     return results
