@@ -1,6 +1,6 @@
 import logging
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 from app.config import LLM
 from app.auth import get_current_user_id
@@ -11,22 +11,34 @@ from app.agents.market_brief import run_market_brief
 from app.models.analysis import AnalysisResult
 from app import store, config
 from app.tools.options_board import wants_options_board, fetch_options_boards, format_options_boards
-
+from app.limits import (
+    MAX_CONTEXT_LENGTH,
+    MAX_HISTORY_ITEMS,
+    MAX_HISTORY_TEXT_LENGTH,
+    MAX_TICKERS_PER_REQUEST,
+    normalize_tickers,
+)
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 class HistoryItem(BaseModel):
-    role: str
-    text: str
+    role: str = Field(..., max_length=16)
+    text: str = Field(..., max_length=MAX_HISTORY_TEXT_LENGTH)
 
 
 class RouteRequest(BaseModel):
-    message: str
+    # Free-text user message. Capped to protect the agent system prompt /
+    # token budget and to bound work per request (CWE-770).
+    message: str = Field(..., max_length=MAX_CONTEXT_LENGTH)
     state: dict = {}
-    history: List[HistoryItem] = []
-    tickers: List[str] = []
-    expiration_date: Optional[str] = None
+    # History is also bounded in both count and per-item length; the agent
+    # loops additionally slice to the last 8 (see run_research/run_answer).
+    history: List[HistoryItem] = Field(default_factory=list, max_length=MAX_HISTORY_ITEMS)
+    # Attacker-controlled ticker list is capped at the request layer; the
+    # agents additionally re-normalise (see run_research).
+    tickers: List[str] = Field(default_factory=list, max_length=MAX_TICKERS_PER_REQUEST)
+    expiration_date: Optional[str] = Field(default=None, max_length=32)
 
 
 class RouteResponse(BaseModel):
@@ -85,8 +97,11 @@ def route_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)
 def answer_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
     logger.info("answer | user=%s msg=%s", user_id[:8], req.message[:80])
 
-    if config.is_trades_user(user_id) and wants_options_board(req.message) and req.tickers:
-        boards, truncated = fetch_options_boards(user_id, req.tickers, requested_expiration=req.expiration_date)
+    # Normalise/clip tickers defensively before any downstream fan-out.
+    tickers = normalize_tickers(req.tickers)
+
+    if config.is_trades_user(user_id) and wants_options_board(req.message) and tickers:
+        boards, truncated = fetch_options_boards(user_id, tickers, requested_expiration=req.expiration_date)
         return AnswerResponse(answer=format_options_boards(boards, truncated))
 
     history = [h.model_dump() for h in req.history]
@@ -105,9 +120,10 @@ class ResearchResponse(BaseModel):
 @router.post("/research", response_model=ResearchResponse)
 def research_message(req: RouteRequest, user_id: str = Depends(get_current_user_id)):
     logger.info("research | user=%s tickers=%s", user_id[:8], req.tickers)
+    tickers = normalize_tickers(req.tickers)
     history = [h.model_dump() for h in req.history]
     try:
-        results = run_research(LLM, req.message, req.tickers, history=history, user_id=user_id)
+        results = run_research(LLM, req.message, tickers, history=history, user_id=user_id)
     except Exception as e:
         logger.error("research | run_research raised: %s", e, exc_info=True)
         raise

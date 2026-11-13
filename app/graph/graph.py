@@ -11,6 +11,7 @@ user's question (e.g. transcript first, then candles if the analyst talks charts
 The synthesis node then produces grounded evaluations. Adding a capability = adding a
 tool in app/tools/registry.py — no graph changes needed.
 """
+import json
 import logging
 from functools import partial
 from langgraph.graph import StateGraph, END
@@ -23,6 +24,7 @@ from app.tools.registry import TOOLS, make_analyst_facts_tool
 from app.tools.options_board import make_options_board_tool
 from app.agents.synthesis import synthesis_node
 from app import config
+from app.limits import MAX_TOOL_CALLS_PER_REQUEST
 
 logger = logging.getLogger(__name__)
 MAX_HOPS = 4
@@ -83,7 +85,61 @@ def build_graph(llm: BaseChatModel):
             return {}  # force exit → synthesis
 
         resp = llm_with_tools.invoke(msgs)
-        return {"messages": seed + [resp], "hops": hops + 1, "_tools": tools}
+
+        # Per-request tool-call fan-out budget. MAX_HOPS caps the number of LLM
+        # turns; this additionally caps the TOTAL number of tool calls executed
+        # across all turns, and de-duplicates identical calls within a request
+        # so a single abusive /api/chat body cannot drive hundreds of blocking
+        # yfinance/Gemini calls (CWE-770). We mutate resp.tool_calls in place
+        # so downstream ToolNode only executes the trimmed set.
+        used = int(state.get("_tool_calls_used") or 0)
+        seen: dict = dict(state.get("_tool_call_cache") or {})
+        tool_calls = list(getattr(resp, "tool_calls", None) or [])
+        if tool_calls:
+            remaining = max(0, MAX_TOOL_CALLS_PER_REQUEST - used)
+            kept = []
+            for tc in tool_calls:
+                if len(kept) >= remaining:
+                    break
+                try:
+                    key = (tc.get("name"), json.dumps(tc.get("args") or {}, sort_keys=True, default=str))
+                except Exception:
+                    key = (tc.get("name"), repr(tc.get("args")))
+                if key in seen:
+                    # Identical tool call already issued this request — drop it.
+                    continue
+                seen[key] = True
+                kept.append(tc)
+            dropped = len(tool_calls) - len(kept)
+            if dropped:
+                logger.info(
+                    "context_agent | trimmed %d tool_call(s) over per-request budget/dedupe (used=%d, max=%d)",
+                    dropped, used, MAX_TOOL_CALLS_PER_REQUEST,
+                )
+            # Overwrite the model's tool_calls so ToolNode only sees the trimmed set.
+            # If direct assignment is rejected by the pydantic model, rebuild a fresh
+            # AIMessage with the trimmed tool_calls so the trim is still enforced.
+            try:
+                resp.tool_calls = kept
+            except Exception:
+                try:
+                    from langchain_core.messages import AIMessage
+                    resp = AIMessage(
+                        content=getattr(resp, "content", "") or "",
+                        tool_calls=kept,
+                        additional_kwargs=dict(getattr(resp, "additional_kwargs", {}) or {}),
+                    )
+                except Exception:
+                    logger.warning("context_agent | could not rewrite tool_calls on response; trim may be ineffective")
+            used += len(kept)
+
+        return {
+            "messages": seed + [resp],
+            "hops": hops + 1,
+            "_tools": tools,
+            "_tool_calls_used": used,
+            "_tool_call_cache": seen,
+        }
 
     def route_after_agent(state: AgentState) -> str:
         last = state["messages"][-1]

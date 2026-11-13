@@ -17,3 +17,5 @@ class AgentState(MessagesState):
     invalid_tickers: List[str]            # tickers that failed yfinance lookup
     hops: int                             # tool-calling loop counter (bounded)
     _tools: Optional[List[Any]]           # user-scoped tool list (set by context_agent)
+    _tool_calls_used: int                 # per-request tool-call fan-out counter (bounded)
+    _tool_call_cache: dict                # (name, args_json) -> cached tool output within one request
