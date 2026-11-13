@@ -85,7 +85,7 @@ def robinhood_connect(user_id: str = Depends(get_current_user_id)):
         url = robinhood.build_authorization_url(user_id)
     except Exception as e:
         logger.error("Robinhood connect failed: %s", e)
-        raise HTTPException(status_code=502, detail=f"Robinhood connect failed: {e}")
+        raise HTTPException(status_code=502, detail="Broker connect temporarily unavailable")
     return {"authorization_url": url}
 
 
