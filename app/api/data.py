@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+import re
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
@@ -48,24 +49,63 @@ def list_analysts(user_id: str = Depends(get_current_user_id)):
     return {"analysts": store.get_analysts(user_id)}
 
 
+# Accepted YouTube identifier shapes. These are the only values that may be
+# turned into an outbound YouTube Data API call — anything else is rejected
+# with a 400 before we ever contact the shared API key, so an authenticated
+# customer cannot drive the `q` parameter of a 100-quota-unit `search.list`
+# call via a crafted handle. See the "last resort" branch removed from
+# app/services/youtube_monitor._resolve_channel_id.
+_YT_HANDLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,30}$")
+_YT_CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+_YT_USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,30}$")
+
+
 def _parse_handle(platform: str, raw: str) -> tuple[str, str]:
     """
     Given whatever the user typed (URL or handle), return (display_handle, channel_url).
     For YouTube: extracts @handle from a full URL so we store the clean name.
+
+    Validates the extracted handle / channel-id against a strict charset so
+    the value is safe to pass to `_resolve_channel_id` without opening a
+    user-controlled search path. Raises HTTPException(400) when the input
+    does not match any supported YouTube identifier shape.
     """
     import re
     raw = raw.strip()
     if platform == "youtube":
         m = re.search(r"youtube\.com/@([A-Za-z0-9_.-]+)", raw)
         if m:
-            return m.group(1), raw          # "SRxTrades", full URL
-        m = re.search(r"youtube\.com/(?:channel|user)/([A-Za-z0-9_-]+)", raw)
+            handle = m.group(1)
+            if not _YT_HANDLE_RE.match(handle):
+                raise HTTPException(status_code=400, detail="Invalid YouTube handle.")
+            return handle, f"https://www.youtube.com/@{handle}"
+        m = re.search(r"youtube\.com/channel/([A-Za-z0-9_-]+)", raw)
         if m:
-            return m.group(1), raw
-        # Already a plain handle like "@SRxTrades" or "SRxTrades"
-        handle = raw.lstrip("@")
-        url = f"https://www.youtube.com/@{handle}"
-        return handle, url
+            channel_id = m.group(1)
+            if not _YT_CHANNEL_ID_RE.match(channel_id):
+                raise HTTPException(status_code=400, detail="Invalid YouTube channel id.")
+            return channel_id, f"https://www.youtube.com/channel/{channel_id}"
+        m = re.search(r"youtube\.com/user/([A-Za-z0-9_-]+)", raw)
+        if m:
+            username = m.group(1)
+            if not _YT_USERNAME_RE.match(username):
+                raise HTTPException(status_code=400, detail="Invalid YouTube username.")
+            return username, f"https://www.youtube.com/user/{username}"
+        # Already a plain handle like "@SRxTrades" or "SRxTrades" — or a
+        # channel id like "UCxxxxxxxxxxxxxxxxxxxxxx".
+        candidate = raw.lstrip("@")
+        if _YT_CHANNEL_ID_RE.match(candidate):
+            return candidate, f"https://www.youtube.com/channel/{candidate}"
+        if _YT_HANDLE_RE.match(candidate):
+            return candidate, f"https://www.youtube.com/@{candidate}"
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Invalid YouTube handle. Use a @handle (3-30 chars, letters, "
+                "digits, '.', '_' or '-'), a channel id (UC… , 24 chars), or a "
+                "full youtube.com URL."
+            ),
+        )
     # Twitter / Instagram — strip leading @
     return raw.lstrip("@"), raw
 

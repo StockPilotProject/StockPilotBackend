@@ -62,12 +62,18 @@ def _resolve_channel_id(url: str) -> str:
             raise ValueError(f"Could not find YouTube user {m.group(1)}")
         return items[0]["id"]
 
-    # Last resort: treat the whole url/handle as a search query
-    res = yt.search().list(q=url, type="channel", part="id", maxResults=1).execute()
-    items = res.get("items", [])
-    if not items:
-        raise ValueError(f"Could not find a YouTube channel matching: {url}")
-    return items[0]["id"]["channelId"]
+    # No free-text fallback. Previously this branch issued
+    # `yt.search().list(q=url, type="channel", ...)` — a 100-quota-unit
+    # YouTube Data API search driven by user input — which an authenticated
+    # customer could abuse to exhaust the deployment's shared daily quota
+    # for every tenant. Callers must pass a value that matches one of the
+    # supported identifier shapes (channel id, @handle URL, or /user/ URL);
+    # app.api.data._parse_handle enforces that before this function is
+    # reached.
+    raise ValueError(
+        f"Unsupported YouTube channel reference: {url!r}. Expected a @handle, "
+        "a /channel/UC… id, or a /user/ URL."
+    )
 
 
 def channel_exists(channel_url_or_handle: str) -> bool:
