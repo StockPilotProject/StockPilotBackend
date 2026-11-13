@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field, constr
+from typing import Literal, Optional
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
@@ -12,8 +12,8 @@ router = APIRouter()
 
 # ---------------- Holdings ----------------
 class HoldingIn(BaseModel):
-    ticker: str
-    shares: float
+    ticker: constr(pattern=r"^[A-Z0-9.\-]{1,10}$")
+    shares: float = Field(gt=0, allow_inf_nan=False)
     avg_cost: Optional[float] = None
 
 
@@ -38,7 +38,7 @@ def remove_holding(ticker: str, user_id: str = Depends(get_current_user_id)):
 
 # ---------------- Analysts ----------------
 class AnalystIn(BaseModel):
-    platform: str
+    platform: Literal["youtube", "twitter", "instagram"]
     handle: str
     url: Optional[str] = None
 
