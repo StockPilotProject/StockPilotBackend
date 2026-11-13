@@ -87,6 +87,19 @@ def delete_broker_credential(user_id: str, broker: str) -> None:
 
 
 # ---------------- Holdings ----------------
+# Hard cap on how many manual (user-entered) holdings a single account may
+# persist. The /portfolio-summary endpoint performs one upstream market-data
+# call per stored row; capping the row count here is the primary bound on
+# that fan-out and prevents one tenant from amplifying a small request into
+# arbitrary upstream load.
+MAX_MANUAL_HOLDINGS_PER_USER = 100
+
+
+class HoldingsLimitExceeded(Exception):
+    """Raised when a user tries to persist more than
+    MAX_MANUAL_HOLDINGS_PER_USER distinct manual holdings."""
+
+
 def get_holdings(user_id: str) -> list[dict]:
     res = service_client().table("holdings").select(
         "ticker, shares, avg_cost, source"
@@ -95,7 +108,23 @@ def get_holdings(user_id: str) -> list[dict]:
 
 
 def upsert_holding(user_id: str, ticker: str, shares: float, avg_cost: float | None) -> dict:
-    res = service_client().table("holdings").upsert(
+    sb = service_client()
+
+    # Only new (ticker, source=manual) pairs grow the row count; updates to an
+    # existing row are always safe. Count current manual rows and refuse the
+    # insert if we'd exceed the per-user cap.
+    existing = sb.table("holdings").select("ticker").eq(
+        "user_id", user_id
+    ).eq("source", "manual").execute()
+    rows = existing.data or []
+    is_new_row = not any(r.get("ticker") == ticker for r in rows)
+    if is_new_row and len(rows) >= MAX_MANUAL_HOLDINGS_PER_USER:
+        raise HoldingsLimitExceeded(
+            f"Holdings limit reached ({MAX_MANUAL_HOLDINGS_PER_USER}); "
+            "delete an existing holding before adding a new one."
+        )
+
+    res = sb.table("holdings").upsert(
         {
             "user_id": user_id,
             "ticker": ticker,

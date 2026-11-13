@@ -1,8 +1,23 @@
 """
-Portfolio summary endpoint — returns today's P&L and total unrealized gain/loss
+Portfolio summary endpoint - returns today's P&L and total unrealized gain/loss
 for every holding, using yfinance for live prices and DB for shares/avg_cost.
+
+Resource bounds (CWE-770):
+* The endpoint is async; the blocking yfinance call runs on a worker thread
+  under an overall deadline so one slow upstream can't pin a FastAPI worker.
+* Holdings are sliced to _MAX_HOLDINGS_PER_SUMMARY before any outbound fetch;
+  the per-user cap in app/store.upsert_holding is the primary bound and this
+  slice is a secondary guard for broker-synced or legacy rows.
+* Quotes are fetched in a single yf.Tickers(...) batch (not N sequential
+  .info calls) and cached process-wide for a short TTL so bursts of requests
+  collapse onto one upstream call per symbol.
 """
+import asyncio
 import logging
+import threading
+import time
+
+import anyio
 import yfinance as yf
 from fastapi import APIRouter, Depends
 from app.auth import get_current_user_id
@@ -11,24 +26,131 @@ from app import store
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+_MAX_HOLDINGS_PER_SUMMARY = 100
+_PRICE_FETCH_TIMEOUT_S = 10.0
+_PRICE_CACHE_TTL_S = 30.0
+_price_cache: dict[str, tuple[float, dict]] = {}
+_price_cache_lock = threading.Lock()
 
-def _fetch_price_data(ticker: str) -> dict:
+
+def _cache_get(ticker: str) -> dict | None:
+    now = time.monotonic()
+    with _price_cache_lock:
+        entry = _price_cache.get(ticker)
+        if entry is None:
+            return None
+        expires_at, data = entry
+        if expires_at < now:
+            _price_cache.pop(ticker, None)
+            return None
+        return data
+
+
+def _cache_put(ticker: str, data: dict) -> None:
+    with _price_cache_lock:
+        _price_cache[ticker] = (time.monotonic() + _PRICE_CACHE_TTL_S, data)
+
+
+def _default_price(ticker: str) -> dict:
+    return {"price": 0, "prev_close": 0, "name": ticker}
+
+
+def _extract_price(ticker: str, info: dict | None) -> dict:
+    if not info:
+        return _default_price(ticker)
+    price = info.get("currentPrice") or info.get("regularMarketPrice") or 0
+    prev_close = info.get("previousClose") or price
+    name = info.get("shortName") or ticker
+    return {"price": price, "prev_close": prev_close, "name": name}
+
+
+def _fetch_prices_batched(tickers: list[str]) -> dict[str, dict]:
+    if not tickers:
+        return {}
+    out: dict[str, dict] = {}
     try:
-        info = yf.Ticker(ticker).info
-        price = info.get("currentPrice") or info.get("regularMarketPrice") or 0
-        prev_close = info.get("previousClose") or price
-        name = info.get("shortName") or ticker
-        return {"price": price, "prev_close": prev_close, "name": name}
+        batch = yf.Tickers(" ".join(tickers))
+        ticker_map = getattr(batch, "tickers", {}) or {}
+        for symbol in tickers:
+            t = ticker_map.get(symbol) or ticker_map.get(symbol.upper())
+            if t is None:
+                out[symbol] = _default_price(symbol)
+                continue
+            try:
+                info = t.info
+            except Exception as e:
+                logger.warning(
+                    "portfolio_summary | price fetch failed for %s: %s", symbol, e
+                )
+                out[symbol] = _default_price(symbol)
+                continue
+            out[symbol] = _extract_price(symbol, info)
     except Exception as e:
-        logger.warning("portfolio_summary | price fetch failed for %s: %s", ticker, e)
-        return {"price": 0, "prev_close": 0, "name": ticker}
+        logger.warning("portfolio_summary | batched price fetch failed: %s", e)
+        for symbol in tickers:
+            out.setdefault(symbol, _default_price(symbol))
+    return out
+
+
+async def _fetch_prices(tickers: list[str]) -> dict[str, dict]:
+    results: dict[str, dict] = {}
+    misses: list[str] = []
+    for sym in tickers:
+        cached = _cache_get(sym)
+        if cached is not None:
+            results[sym] = cached
+        else:
+            misses.append(sym)
+
+    if not misses:
+        return results
+
+    try:
+        fetched = await asyncio.wait_for(
+            anyio.to_thread.run_sync(_fetch_prices_batched, misses),
+            timeout=_PRICE_FETCH_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "portfolio_summary | batched price fetch exceeded %.1fs for %d symbols",
+            _PRICE_FETCH_TIMEOUT_S,
+            len(misses),
+        )
+        fetched = {sym: _default_price(sym) for sym in misses}
+
+    for sym in misses:
+        data = fetched.get(sym) or _default_price(sym)
+        results[sym] = data
+        if data.get("price"):
+            _cache_put(sym, data)
+
+    return results
 
 
 @router.get("/portfolio-summary")
-def portfolio_summary(user_id: str = Depends(get_current_user_id)):
-    holdings = store.get_holdings(user_id)
+async def portfolio_summary(user_id: str = Depends(get_current_user_id)):
+    holdings = await anyio.to_thread.run_sync(store.get_holdings, user_id)
     if not holdings:
         return {"holdings": [], "totals": None}
+
+    if len(holdings) > _MAX_HOLDINGS_PER_SUMMARY:
+        logger.info(
+            "portfolio_summary | user=%s has %d holdings; truncating to %d",
+            user_id,
+            len(holdings),
+            _MAX_HOLDINGS_PER_SUMMARY,
+        )
+        holdings = holdings[:_MAX_HOLDINGS_PER_SUMMARY]
+
+    unique_tickers: list[str] = []
+    seen: set[str] = set()
+    for h in holdings:
+        t = h["ticker"]
+        if t not in seen:
+            seen.add(t)
+            unique_tickers.append(t)
+
+    price_map = await _fetch_prices(unique_tickers)
 
     rows = []
     for h in holdings:
@@ -38,7 +160,7 @@ def portfolio_summary(user_id: str = Depends(get_current_user_id)):
         if avg_cost is not None:
             avg_cost = float(avg_cost)
 
-        pd = _fetch_price_data(ticker)
+        pd = price_map.get(ticker) or _default_price(ticker)
         price = pd["price"]
         prev_close = pd["prev_close"]
 
@@ -63,9 +185,7 @@ def portfolio_summary(user_id: str = Depends(get_current_user_id)):
         })
 
     total_value = sum(r["value"] for r in rows)
-    # Daily P&L = sum of (daily_change_per_share * shares)
     total_daily_pnl = sum(r["daily_change"] * r["shares"] for r in rows)
-    # Prev total value to compute portfolio-level daily %
     prev_total = sum(r["prev_close"] * r["shares"] for r in rows)
     total_daily_pct = (total_daily_pnl / prev_total * 100) if prev_total else 0
 
