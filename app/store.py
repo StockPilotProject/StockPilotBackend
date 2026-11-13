@@ -221,22 +221,92 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
     return len(unique_rows)
 
 
+# Built-in candlestick pattern names reserved by migration 003_strategies.sql.
+# Analyst-sourced strategies must not shadow these: the DB trigger in
+# migration 009 enforces the same rule, this is the fast-fail at the app layer.
+_BUILTIN_STRATEGY_NAMES = frozenset({
+    "Doji", "Dragonfly Doji", "Gravestone Doji", "Hammer", "Hanging Man",
+    "Inverted Hammer", "Shooting Star", "Bullish Marubozu", "Bearish Marubozu",
+    "Spinning Top", "Bullish Engulfing", "Bearish Engulfing", "Bullish Harami",
+    "Bearish Harami", "Piercing Pattern", "Dark Cloud Cover", "Tweezer Bottom",
+    "Tweezer Top", "Morning Star", "Evening Star", "Morning Doji Star",
+    "Evening Doji Star", "Three White Soldiers", "Three Black Crows",
+    "Three Inside Up", "Three Inside Down",
+})
+
+_ALLOWED_SIGNALS = {"bullish", "bearish", "neutral"}
+_ALLOWED_PATTERN_TYPES = {"reversal", "continuation", "indecision"}
+_ALLOWED_STANCES = {"consider_buy", "consider_sell", "hold", "watch"}
+_ALLOWED_RELIABILITY = {"low", "medium", "high"}
+
+
+class StrategyValidationError(ValueError):
+    """Raised when an LLM-returned strategy fails name/enum validation."""
+
+
+def _validate_analyst_strategy_name(name: object) -> str:
+    """Reject blank, oversized, or built-in-shadowing strategy names.
+
+    The ingest LLM reads attacker-authored YouTube transcripts, so this is the
+    only point where untrusted text is screened before it reaches the shared
+    strategies table. Keep this strict: no non-strings, no leading/trailing
+    whitespace tricks, no reserved built-in names.
+    """
+    if not isinstance(name, str):
+        raise StrategyValidationError("strategy name must be a string")
+    cleaned = name.strip()
+    if not cleaned:
+        raise StrategyValidationError("strategy name is empty")
+    if len(cleaned) > 120:
+        raise StrategyValidationError("strategy name is too long")
+    if cleaned in _BUILTIN_STRATEGY_NAMES:
+        raise StrategyValidationError(
+            f"strategy name {cleaned!r} is reserved for the built-in pattern library"
+        )
+    return cleaned
+
+
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
+    """Upsert an analyst-sourced strategy into the strategies table.
+
+    Scoping: the row is keyed on (user_id, name) so a tenant can only overwrite
+    its own prior ingest of the same strategy, never a built-in row and never
+    another tenant's row. The matching unique index lives in migration 009.
+
+    Validation: name is checked against the built-in allow-list, and the enum
+    fields are allow-listed against the strategies CHECK constraints so a
+    malformed LLM response fails fast with a 400-equivalent instead of a DB
+    error.
+    """
+    name = _validate_analyst_strategy_name(strategy.get("name"))
+
+    signal = strategy.get("signal", "neutral")
+    if signal not in _ALLOWED_SIGNALS:
+        signal = "neutral"
+    pattern_type = strategy.get("pattern_type", "reversal")
+    if pattern_type not in _ALLOWED_PATTERN_TYPES:
+        pattern_type = "reversal"
+    stance_hint = strategy.get("stance_hint", "watch")
+    if stance_hint not in _ALLOWED_STANCES:
+        stance_hint = "watch"
+    reliability = strategy.get("reliability", "medium")
+    if reliability not in _ALLOWED_RELIABILITY:
+        reliability = "medium"
+
     service_client().table("strategies").upsert({
-        "name": strategy["name"],
+        "name": name,
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
-        "signal": strategy.get("signal", "neutral"),
-        "pattern_type": strategy.get("pattern_type", "reversal"),
+        "signal": signal,
+        "pattern_type": pattern_type,
         "description": strategy.get("description", ""),
         "interpretation": strategy.get("description", ""),
-        "stance_hint": strategy.get("stance_hint", "watch"),
-        "reliability": strategy.get("reliability", "medium"),
+        "stance_hint": stance_hint,
+        "reliability": reliability,
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -309,14 +379,34 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
     return res.data or []
 
 
-def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+def get_strategies_by_names(user_id: str, names: list[str]) -> list[dict]:
+    """Fetch strategy rows for the given pattern names, scoped to this tenant.
+
+    Returns built-in rows (user_id is null) and the caller's own analyst-sourced
+    rows. Never returns another tenant's rows: without this predicate, an
+    attacker-authored row written by tenant A would be read back by tenant B
+    and injected into B's candlestick analysis prompt.
+
+    If a name matches both a built-in row and a user row (which the migration
+    009 trigger forbids on write, but defend in depth), the built-in wins so
+    the shared knowledge rows remain the source of truth for seeded patterns.
+    """
     if not names:
         return []
     res = service_client().table("strategies").select(
-        "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
-    return res.data or []
+        "name, signal, pattern_type, interpretation, stance_hint, reliability, user_id"
+    ).in_("name", names).or_(
+        f"user_id.is.null,user_id.eq.{user_id}"
+    ).execute()
+    rows = res.data or []
+    # Prefer built-in rows (user_id is null) over any shadowing user row.
+    by_name: dict[str, dict] = {}
+    for r in rows:
+        existing = by_name.get(r["name"])
+        if existing is None or (existing.get("user_id") is not None and r.get("user_id") is None):
+            by_name[r["name"]] = r
+    # Drop the user_id column from the response; callers don't need it.
+    return [{k: v for k, v in r.items() if k != "user_id"} for r in by_name.values()]
 
 
 def get_recent_evaluations(user_id: str, limit: int = 20) -> list[dict]:
