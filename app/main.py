@@ -1,4 +1,5 @@
 import os
+import uuid
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,10 +45,20 @@ app.include_router(sessions_router, prefix="/api")
 async def global_exception_handler(request: Request, exc: Exception):
     import logging
     logger = logging.getLogger("app.main")
-    logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    # Correlate the client-visible 500 with server logs via a request id so
+    # operators can look up the real exception without leaking it to callers.
+    # Upstream exception messages can contain credentials (e.g. the YouTube
+    # Data API key embedded in googleapiclient HttpError URIs) and other
+    # internal detail (postgrest/Supabase error strings, LLM endpoint info),
+    # so we must never echo str(exc) into the HTTP response body.
+    request_id = uuid.uuid4().hex
+    logger.exception(
+        "Unhandled error on %s %s request_id=%s: %s",
+        request.method, request.url.path, request_id, exc,
+    )
     return JSONResponse(
         status_code=500,
-        content={"error": str(exc)},
+        content={"error": "Internal server error", "request_id": request_id},
     )
 
 
