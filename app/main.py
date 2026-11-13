@@ -15,7 +15,19 @@ from app.api.sessions import router as sessions_router
 
 setup_logging(level=os.getenv("LOG_LEVEL", "INFO"))
 
-app = FastAPI(title="StockPilot", version="0.1.0")
+# Only expose the interactive docs and OpenAPI schema when explicitly running
+# in a development environment. In production (e.g. the public, --allow-
+# unauthenticated Cloud Run deployment) we disable /docs, /redoc and
+# /openapi.json so anonymous callers cannot enumerate the full API surface,
+# including the shared-secret cron endpoint and the OAuth callback shape.
+_docs_enabled = os.getenv("ENV", "").lower() in ("dev", "development", "local")
+app = FastAPI(
+    title="StockPilot",
+    version="0.1.0",
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+)
 
 # Frontend and backend are separate origins on GCP (e.g. Firebase Hosting +
 # Cloud Run), so the browser needs an explicit CORS allow-list. Comma-separate
