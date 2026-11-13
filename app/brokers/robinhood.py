@@ -87,12 +87,29 @@ def _purge_expired() -> None:
 
 
 # ---------------- Authorization URL ----------------
-def build_authorization_url(user_id: str) -> str:
+def build_authorization_url(user_id: str) -> tuple[str, str]:
+    """
+    Mint a pending OAuth flow for ``user_id`` and return ``(authorization_url, nonce)``.
+
+    The ``nonce`` is a server-generated secret the caller MUST echo back on the
+    completing request (via an HttpOnly cookie set on this response) so the
+    callback can prove the browser that finishes the flow is the same browser
+    that started it. Without this binding ``state`` only authenticates the
+    *initiator* and an attacker who starts the flow on their own account can
+    have a victim complete it, causing the victim's holdings and refresh token
+    to be persisted under the attacker's ``user_id``.
+    """
     _purge_expired()
     client_id = _get_client_id()
     verifier, challenge = _make_pkce()
     state = secrets.token_urlsafe(24)
-    _pending[state] = {"user_id": user_id, "code_verifier": verifier, "created": time.time()}
+    nonce = secrets.token_urlsafe(32)
+    _pending[state] = {
+        "user_id": user_id,
+        "code_verifier": verifier,
+        "nonce": nonce,
+        "created": time.time(),
+    }
 
     from urllib.parse import urlencode
     params = {
@@ -104,13 +121,27 @@ def build_authorization_url(user_id: str) -> str:
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    return f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+    return f"{AUTHORIZATION_ENDPOINT}?{urlencode(params)}", nonce
 
 
-def consume_state(state: str) -> dict | None:
-    """Pop and return the pending entry for a state (one-time use)."""
+def consume_state(state: str, nonce: str | None) -> dict | None:
+    """
+    Pop and return the pending entry for a ``state`` (one-time use).
+
+    Requires the caller-supplied ``nonce`` to constant-time match the nonce
+    recorded for this ``state`` at ``build_authorization_url`` time. If the
+    nonce is missing, empty, or does not match, the entry is still consumed
+    (so the attacker cannot retry) but ``None`` is returned.
+    """
     _purge_expired()
-    return _pending.pop(state, None)
+    entry = _pending.pop(state, None)
+    if entry is None:
+        return None
+    expected = entry.get("nonce") or ""
+    supplied = nonce or ""
+    if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+        return None
+    return entry
 
 
 # ---------------- Token exchange ----------------
