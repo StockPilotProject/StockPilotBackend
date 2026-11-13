@@ -5,14 +5,31 @@ sync_analyst(user_id, analyst_row) → SyncResult
 sync_all_analysts(user_id)         → list[SyncResult]
 """
 import logging
+import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+
+from googleapiclient.errors import HttpError
 
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
 from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_video
 from app.tools.youtube import TranscriptBlocked
 from app import store
+
+# Matches `key=<value>` in URLs or exception messages so we can scrub the
+# server-side YouTube Data API developer key out of anything we log. The value
+# captured by googleapiclient's HttpError.__str__ embeds the full request URI
+# including this parameter, so it must be redacted before str(e) is logged.
+_API_KEY_RE = re.compile(r"([?&])key=[^&\s\"'>]+")
+
+
+def _redact(message: str) -> str:
+    """Strip `key=<secret>` query parameters from a string before logging."""
+    if not message:
+        return message
+    return _API_KEY_RE.sub(r"\1key=REDACTED", message)
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +69,30 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
     try:
         videos = fetch_new_videos(channel_url, since)
+    except HttpError as e:
+        # Record only the upstream status/reason in server logs — never the
+        # raw str(e), which embeds the request URI (including the `key=`
+        # developer key) for google-api-python-client. The response to the
+        # caller gets a stable, non-sensitive string plus an error id so an
+        # operator can correlate it with the log line.
+        err_id = uuid.uuid4().hex[:12]
+        status = getattr(getattr(e, "resp", None), "status", "unknown")
+        reason = getattr(e, "reason", None) or "unknown"
+        result.errors.append(
+            f"Channel fetch failed (upstream status {status}) [error_id={err_id}]"
+        )
+        logger.error(
+            "sync | %s channel fetch failed [error_id=%s]: status=%s reason=%s detail=%s",
+            analyst["handle"], err_id, status, reason, _redact(str(e)),
+        )
+        return result
     except Exception as e:
-        result.errors.append(f"Channel fetch failed: {e}")
-        logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
+        err_id = uuid.uuid4().hex[:12]
+        result.errors.append(f"Channel fetch failed [error_id={err_id}]")
+        logger.error(
+            "sync | %s channel fetch failed [error_id=%s]: %s",
+            analyst["handle"], err_id, _redact(str(e)),
+        )
         return result
 
     now = datetime.now(timezone.utc)
@@ -73,8 +111,14 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
             # untouched — once a residential proxy is configured, the next sync
             # re-checks this same window instead of having silently skipped past
             # these videos. Report it so it doesn't look like "0 new videos."
-            result.errors.append(f"Transcript fetch blocked by YouTube (IP throttled): {e}")
-            logger.error("sync | %s: transcript fetch blocked, aborting run: %s", analyst["handle"], e)
+            err_id = uuid.uuid4().hex[:12]
+            result.errors.append(
+                f"Transcript fetch blocked by YouTube (IP throttled) [error_id={err_id}]"
+            )
+            logger.error(
+                "sync | %s: transcript fetch blocked, aborting run [error_id=%s]: %s",
+                analyst["handle"], err_id, _redact(str(e)),
+            )
             return result
 
         if not transcript:
@@ -102,7 +146,7 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
                 store.save_analyst_strategy(user_id, analyst["id"], strategy, video)
                 result.strategies_saved += 1
             except Exception as e:
-                logger.warning("sync | strategy save failed: %s", e)
+                logger.warning("sync | strategy save failed: %s", _redact(str(e)))
 
         store.mark_video_ingested(analyst["id"], video)
         result.videos_processed += 1
@@ -142,8 +186,16 @@ def sync_all_users() -> list[SyncResult]:
             try:
                 results.append(sync_analyst(user_id, analyst))
             except Exception as e:
-                logger.error("sync | %s failed: %s", analyst["handle"], e)
-                results.append(SyncResult(analyst_id=analyst["id"], handle=analyst["handle"], errors=[str(e)]))
+                err_id = uuid.uuid4().hex[:12]
+                logger.error(
+                    "sync | %s failed [error_id=%s]: %s",
+                    analyst["handle"], err_id, _redact(str(e)),
+                )
+                results.append(SyncResult(
+                    analyst_id=analyst["id"],
+                    handle=analyst["handle"],
+                    errors=[f"Sync failed [error_id={err_id}]"],
+                ))
 
     logger.info("sync | daily cron complete: %d analyst(s) synced", len(results))
     return results
