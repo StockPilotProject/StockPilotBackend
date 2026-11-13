@@ -221,22 +221,86 @@ def save_facts(user_id: str, analyst_id: str, facts: list[dict], video: dict) ->
     return len(unique_rows)
 
 
+# ---------------- Analyst strategies (ingested from videos) ----------------
+# Names that collide with the seeded built-in candlestick patterns are reserved
+# — an analyst-sourced write that re-uses one of these names would otherwise
+# masquerade as (or, before migration 009, overwrite) the shared knowledge row
+# that every tenant's candle-pattern tool reads. We rename-prefix such names
+# instead of silently dropping them so the analyst's intent is still captured
+# under their own tenant scope.
+_RESERVED_BUILTIN_STRATEGY_NAMES = frozenset({
+    "Doji", "Dragonfly Doji", "Gravestone Doji", "Hammer", "Hanging Man",
+    "Inverted Hammer", "Shooting Star", "Bullish Marubozu", "Bearish Marubozu",
+    "Spinning Top", "Bullish Engulfing", "Bearish Engulfing", "Bullish Harami",
+    "Bearish Harami", "Piercing Pattern", "Dark Cloud Cover", "Tweezer Bottom",
+    "Tweezer Top", "Morning Star", "Evening Star", "Morning Doji Star",
+    "Evening Doji Star", "Three White Soldiers", "Three Black Crows",
+    "Three Inside Up", "Three Inside Down",
+})
+
+_ALLOWED_SIGNALS = frozenset({"bullish", "bearish", "neutral"})
+_ALLOWED_PATTERN_TYPES = frozenset({"reversal", "continuation", "indecision"})
+_ALLOWED_STANCE_HINTS = frozenset({"consider_buy", "consider_sell", "hold", "watch"})
+_ALLOWED_RELIABILITY = frozenset({"low", "medium", "high"})
+
+
+def _coerce_enum(value, allowed: frozenset, default: str) -> str:
+    v = (value or "").strip().lower() if isinstance(value, str) else ""
+    return v if v in allowed else default
+
+
 def save_analyst_strategy(user_id: str, analyst_id: str, strategy: dict, video: dict) -> None:
-    """Upsert an analyst-sourced strategy into the strategies table."""
+    """Upsert an analyst-sourced strategy into the strategies table.
+
+    Writes are tenant-scoped: the upsert conflict key is
+    (user_id, analyst_id, name) so one customer can never touch another
+    tenant's row or a built-in seed row (migration 009). We additionally:
+      * require a real analyst owner (never write a row with NULL analyst_id
+        from this path — those are the immutable built-in rows);
+      * rename-prefix any name that collides with the reserved built-in
+        candlestick-pattern names so the shared knowledge namespace cannot
+        be shadowed by analyst-sourced text;
+      * server-side validate the enum fields instead of trusting the
+        LLM-extracted dict verbatim, so DB CHECK violations don't blow up
+        the sync run and the stored value is always a known constant.
+    """
+    raw_name = strategy.get("name")
+    if not isinstance(raw_name, str):
+        raise ValueError("strategy name must be a string")
+    name = raw_name.strip()
+    if not name:
+        raise ValueError("strategy name must be non-empty")
+    # Both analyst_id and user_id are REQUIRED here. A NULL analyst_id row is,
+    # by convention and by the migration-009 trigger, a built-in seed row.
+    if not analyst_id or not user_id:
+        raise ValueError("save_analyst_strategy requires both user_id and analyst_id")
+
+    # Reserve the built-in namespace: rename-prefix colliding analyst names so
+    # the row can never masquerade as (and could never be upserted onto, after
+    # 009) a shared seed row.
+    if name in _RESERVED_BUILTIN_STRATEGY_NAMES:
+        name = f"analyst:{name}"
+
     service_client().table("strategies").upsert({
-        "name": strategy["name"],
+        "name": name,
         "category": "single",  # analyst strategies default to single; can be overridden
         "candle_count": 1,
-        "signal": strategy.get("signal", "neutral"),
-        "pattern_type": strategy.get("pattern_type", "reversal"),
-        "description": strategy.get("description", ""),
-        "interpretation": strategy.get("description", ""),
-        "stance_hint": strategy.get("stance_hint", "watch"),
-        "reliability": strategy.get("reliability", "medium"),
+        "signal": _coerce_enum(strategy.get("signal"), _ALLOWED_SIGNALS, "neutral"),
+        "pattern_type": _coerce_enum(
+            strategy.get("pattern_type"), _ALLOWED_PATTERN_TYPES, "reversal"
+        ),
+        "description": strategy.get("description", "") or "",
+        "interpretation": strategy.get("description", "") or "",
+        "stance_hint": _coerce_enum(
+            strategy.get("stance_hint"), _ALLOWED_STANCE_HINTS, "watch"
+        ),
+        "reliability": _coerce_enum(
+            strategy.get("reliability"), _ALLOWED_RELIABILITY, "medium"
+        ),
         "analyst_id": analyst_id,
         "source_url": video["video_url"],
         "user_id": user_id,
-    }, on_conflict="name").execute()
+    }, on_conflict="user_id,analyst_id,name").execute()
 
 
 def update_analyst_last_fetched(analyst_id: str, at: datetime | None = None) -> None:
@@ -310,12 +374,17 @@ def get_analyst_facts(user_id: str, ticker: str, limit: int = 10) -> list[dict]:
 
 
 def get_strategies_by_names(names: list[str]) -> list[dict]:
-    """Fetch strategy rows for the given pattern names (shared knowledge table)."""
+    """Fetch strategy rows for the given pattern names (shared knowledge table).
+
+    Scoped to built-in rows only (analyst_id IS NULL). Analyst-sourced rows
+    live in the same table but belong to a specific tenant and must never be
+    served into another tenant's candle-pattern context.
+    """
     if not names:
         return []
     res = service_client().table("strategies").select(
         "name, signal, pattern_type, interpretation, stance_hint, reliability"
-    ).in_("name", names).execute()
+    ).in_("name", names).is_("analyst_id", "null").execute()
     return res.data or []
 
 
