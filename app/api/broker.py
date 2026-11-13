@@ -1,4 +1,5 @@
 import logging
+import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
@@ -83,9 +84,13 @@ def robinhood_connect(user_id: str = Depends(get_current_user_id)):
 
     try:
         url = robinhood.build_authorization_url(user_id)
-    except Exception as e:
-        logger.error("Robinhood connect failed: %s", e)
-        raise HTTPException(status_code=502, detail=f"Robinhood connect failed: {e}")
+    except Exception:
+        correlation_id = uuid.uuid4().hex
+        logger.exception("Robinhood connect failed [cid=%s]", correlation_id)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Broker connect failed (correlation_id={correlation_id})",
+        )
     return {"authorization_url": url}
 
 
