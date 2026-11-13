@@ -10,7 +10,11 @@ from datetime import datetime, timedelta, timezone
 
 from app.config import LLM
 from app.agents.ingest_agent import classify_transcript
-from app.services.youtube_monitor import fetch_new_videos, fetch_transcript_for_video
+from app.services.youtube_monitor import (
+    fetch_new_videos,
+    fetch_transcript_for_video,
+    ChannelFetchError,
+)
 from app.tools.youtube import TranscriptBlocked
 from app import store
 
@@ -52,8 +56,24 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
 
     try:
         videos = fetch_new_videos(channel_url, since)
+    except ChannelFetchError as e:
+        # Already sanitized inside youtube_monitor — safe to surface to the caller.
+        result.errors.append(str(e))
+        logger.error("sync | %s channel fetch failed (status=%s): %s",
+                     analyst["handle"], getattr(e, "status", None), e)
+        return result
+    except ValueError as e:
+        # Expected "not found" / "invalid handle" errors — these only reference
+        # the user-supplied handle (which the user already owns), not internals.
+        result.errors.append(str(e))
+        logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
+        return result
     except Exception as e:
-        result.errors.append(f"Channel fetch failed: {e}")
+        # Never interpolate the raw exception into the response: upstream
+        # exception text can carry credentials or internal configuration
+        # (e.g. googleapiclient.errors.HttpError contains the request URI with
+        # the developer key, config errors can name internal env vars).
+        result.errors.append("Channel fetch failed")
         logger.error("sync | %s channel fetch failed: %s", analyst["handle"], e)
         return result
 
@@ -72,8 +92,10 @@ def sync_analyst(user_id: str, analyst: dict) -> SyncResult:
             # run will hit the same wall, so stop now and leave last_fetched
             # untouched — once a residential proxy is configured, the next sync
             # re-checks this same window instead of having silently skipped past
-            # these videos. Report it so it doesn't look like "0 new videos."
-            result.errors.append(f"Transcript fetch blocked by YouTube (IP throttled): {e}")
+            # these videos. Report it so it doesn't look like "0 new videos," but
+            # with a fixed message so proxy/transport exception text (which can
+            # reference internal env-var names) stays out of the response.
+            result.errors.append("Transcript fetch blocked by YouTube (IP throttled)")
             logger.error("sync | %s: transcript fetch blocked, aborting run: %s", analyst["handle"], e)
             return result
 
@@ -142,8 +164,15 @@ def sync_all_users() -> list[SyncResult]:
             try:
                 results.append(sync_analyst(user_id, analyst))
             except Exception as e:
+                # Log full detail server-side; return a fixed, non-sensitive
+                # message so upstream exception text (which can carry API keys
+                # or env-var names) doesn't leak via SyncResult.errors.
                 logger.error("sync | %s failed: %s", analyst["handle"], e)
-                results.append(SyncResult(analyst_id=analyst["id"], handle=analyst["handle"], errors=[str(e)]))
+                results.append(SyncResult(
+                    analyst_id=analyst["id"],
+                    handle=analyst["handle"],
+                    errors=["Analyst sync failed"],
+                ))
 
     logger.info("sync | daily cron complete: %d analyst(s) synced", len(results))
     return results
