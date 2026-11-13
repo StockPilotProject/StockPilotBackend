@@ -136,7 +136,7 @@ def main() -> None:
     expiration = nearest_third_friday()
     log: dict = {"ticker": ticker, "target_expiration": expiration, "attempts": []}
 
-    url = robinhood.build_authorization_url(user_id="probe")
+    url, nonce = robinhood.build_authorization_url(user_id="probe")
     print("\n1) Open this URL in your browser and approve:\n")
     print("   " + url + "\n")
     print("2) After approving you'll be redirected (the page may fail to load --")
@@ -150,7 +150,7 @@ def main() -> None:
         print("\n!! Could not find code/state in that URL. Aborting.")
         sys.exit(1)
 
-    pending = robinhood.consume_state(state)
+    pending = robinhood.consume_state(state, nonce)
     if not pending:
         print("\n!! State not recognized (expired or mismatched). Re-run the script.")
         sys.exit(1)
