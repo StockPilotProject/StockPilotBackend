@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
+import re
 from app.auth import get_current_user_id
 from app.config import LLM
 from app.agents.analyst_narrative import run_analyst_narrative
@@ -9,12 +10,28 @@ from app import store
 
 router = APIRouter()
 
+# Strict instrument-symbol pattern (equities/ETFs, Yahoo-style suffixed and
+# indices). Rejects arbitrary attacker-controlled strings so a single customer
+# cannot persist a huge set of distinct bogus rows that later amplify into
+# one yfinance round-trip each in /portfolio-summary.
+_TICKER_RE = re.compile(r"^[A-Z0-9.^-]{1,10}$")
+
 
 # ---------------- Holdings ----------------
 class HoldingIn(BaseModel):
-    ticker: str
+    ticker: str = Field(..., min_length=1, max_length=10)
     shares: float
     avg_cost: Optional[float] = None
+
+    @field_validator("ticker")
+    @classmethod
+    def _validate_ticker(cls, v: str) -> str:
+        normalized = v.upper().strip()
+        if not _TICKER_RE.match(normalized):
+            raise ValueError(
+                "ticker must be 1-10 chars of A-Z, 0-9, '.', '^' or '-'"
+            )
+        return normalized
 
 
 @router.get("/holdings")
@@ -24,9 +41,12 @@ def list_holdings(user_id: str = Depends(get_current_user_id)):
 
 @router.post("/holdings")
 def add_holding(body: HoldingIn, user_id: str = Depends(get_current_user_id)):
-    saved = store.upsert_holding(
-        user_id, body.ticker.upper().strip(), body.shares, body.avg_cost
-    )
+    try:
+        saved = store.upsert_holding(
+            user_id, body.ticker, body.shares, body.avg_cost
+        )
+    except store.HoldingsLimitExceeded as e:
+        raise HTTPException(status_code=409, detail=str(e))
     return {"holding": saved}
 
 
