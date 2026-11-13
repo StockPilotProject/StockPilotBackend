@@ -9,7 +9,9 @@ youtube-transcript-api for transcripts.
 import logging
 import os
 import re
+import time
 from datetime import datetime, timezone
+from threading import Lock
 from googleapiclient.discovery import build
 
 from app.tools.youtube import get_transcript, TranscriptBlocked
@@ -23,6 +25,42 @@ _CHANNEL_ID_RE = re.compile(r"youtube\.com/channel/([A-Za-z0-9_-]+)")
 _HANDLE_RE = re.compile(r"youtube\.com/@([A-Za-z0-9_.-]+)")
 _USER_RE = re.compile(r"youtube\.com/user/([A-Za-z0-9_-]+)")
 
+# Short-lived negative cache for channel-resolution failures. One tenant
+# retrying the same bogus handle in a loop must not keep spending shared
+# YouTube Data API quota — after the first miss we remember "not found" for
+# a few minutes and short-circuit the API call entirely.
+_NEG_CACHE_TTL_SECONDS = 300
+_NEG_CACHE_MAX_ENTRIES = 1024
+_neg_cache: dict[str, float] = {}
+_neg_cache_lock = Lock()
+
+
+def _neg_cache_get(key: str) -> bool:
+    now = time.monotonic()
+    with _neg_cache_lock:
+        exp = _neg_cache.get(key)
+        if exp is None:
+            return False
+        if exp < now:
+            _neg_cache.pop(key, None)
+            return False
+        return True
+
+
+def _neg_cache_put(key: str) -> None:
+    now = time.monotonic()
+    with _neg_cache_lock:
+        # Opportunistic eviction so a flood of distinct bad handles can't
+        # grow this map without bound.
+        if len(_neg_cache) >= _NEG_CACHE_MAX_ENTRIES:
+            for k, exp in list(_neg_cache.items()):
+                if exp < now:
+                    _neg_cache.pop(k, None)
+            if len(_neg_cache) >= _NEG_CACHE_MAX_ENTRIES:
+                # Still full of fresh entries — drop an arbitrary one.
+                _neg_cache.pop(next(iter(_neg_cache)), None)
+        _neg_cache[key] = now + _NEG_CACHE_TTL_SECONDS
+
 
 def _yt():
     if not _YT_API_KEY:
@@ -31,7 +69,18 @@ def _yt():
 
 
 def _resolve_channel_id(url: str) -> str:
-    """Resolve a YouTube channel URL or handle to a channel ID."""
+    """Resolve a YouTube channel URL or handle to a channel ID.
+
+    Only the cheap `channels.list` lookups (1 quota unit) are used — the
+    former `search.list(q=...)` fallback (100 quota units, and prone to
+    resolving to an unintended popular channel) has been removed. Inputs
+    that don't match a channel-id / @handle / /user/ URL raise ValueError
+    without spending any quota.
+    """
+    cache_key = url.strip().lower()
+    if _neg_cache_get(cache_key):
+        raise ValueError(f"Could not find a YouTube channel matching: {url}")
+
     yt = _yt()
 
     m = _CHANNEL_ID_RE.search(url)
@@ -39,6 +88,7 @@ def _resolve_channel_id(url: str) -> str:
         channel_id = m.group(1)
         res = yt.channels().list(id=channel_id, part="id").execute()
         if not res.get("items"):
+            _neg_cache_put(cache_key)
             raise ValueError(f"Could not find YouTube channel {channel_id}")
         return channel_id
 
@@ -51,6 +101,7 @@ def _resolve_channel_id(url: str) -> str:
         res = yt.channels().list(forHandle=handle, part="id").execute()
         items = res.get("items", [])
         if not items:
+            _neg_cache_put(cache_key)
             raise ValueError(f"Could not find YouTube channel @{handle}")
         return items[0]["id"]
 
@@ -59,15 +110,14 @@ def _resolve_channel_id(url: str) -> str:
         res = yt.channels().list(forUsername=m.group(1), part="id").execute()
         items = res.get("items", [])
         if not items:
+            _neg_cache_put(cache_key)
             raise ValueError(f"Could not find YouTube user {m.group(1)}")
         return items[0]["id"]
 
-    # Last resort: treat the whole url/handle as a search query
-    res = yt.search().list(q=url, type="channel", part="id", maxResults=1).execute()
-    items = res.get("items", [])
-    if not items:
-        raise ValueError(f"Could not find a YouTube channel matching: {url}")
-    return items[0]["id"]["channelId"]
+    # No search.list fallback: an input that doesn't look like a channel URL
+    # or an @handle URL is rejected without spending shared project quota.
+    _neg_cache_put(cache_key)
+    raise ValueError(f"Could not find a YouTube channel matching: {url}")
 
 
 def channel_exists(channel_url_or_handle: str) -> bool:
